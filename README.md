@@ -68,9 +68,9 @@ The script collects the Windows ZIP and Android APK into `musicdl-releases/`. Us
 
 The [Build Windows and Android workflow](https://github.com/stephenwang1011/MusicDLer/actions/workflows/build.yml) runs automatically on pushes to `main` and tags starting with `v`. You can also start it from **Actions → Build Windows and Android → Run workflow**.
 
-The source archive, Windows build, and Android build run independently. Download `MusicDLer-Source-*`, `MusicDLer-Windows-x64-*`, and `MusicDLer-Android-*` from the workflow run's **Artifacts** section. Packages are retained for 30 days; test reports are retained for seven days.
+The Windows and Android builds run independently. Download `MusicDLer-Windows-x64-*` and `MusicDLer-Android-*` from the workflow run's **Artifacts** section. Packages are retained for 30 days; test reports are retained for seven days.
 
-Pushing a tag starting with `v` also publishes a [GitHub Release](https://github.com/stephenwang1011/MusicDLer/releases) after all three jobs succeed. Each release uploads exactly three main attachments: **source ZIP, Android APK, and Windows portable ZIP**. Checksums are verified internally and are not published as release attachments. Ordinary pushes to `main` and manual runs on a branch only upload Actions artifacts. Release attachments are not subject to the Actions artifact retention period. GitHub also adds its standard source download links automatically.
+Pushing a tag starting with `v` also publishes a [GitHub Release](https://github.com/stephenwang1011/MusicDLer/releases) after both builds succeed. Each release uploads exactly two application attachments: **Android APK and Windows portable ZIP**. For source code, use GitHub's automatically generated **Source code (zip)** link; no duplicate source archive is built or uploaded. Checksums are verified internally and are not published as release attachments. Ordinary pushes to `main` and manual runs on a branch only upload Actions artifacts. Release attachments are not subject to the Actions artifact retention period.
 
 ```powershell
 git tag v1.0.0
