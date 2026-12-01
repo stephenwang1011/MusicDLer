@@ -162,12 +162,10 @@ class PaginationUI(unittest.TestCase):
 
     def test_default_window_shows_all_ten_rows_with_graphic_checkboxes(self):
         self.first_page()
-        # Test the requested layout independently of the runner's desktop size.
-        self.root.maxsize(2400, 1640)
         self.root.deiconify()
         self.root.update()
         last = self.app.table.bbox("9")
-        self.assertTrue(last, "The tenth song must be visible without scrolling")
+        self.assertTrue(last, f"The tenth song must be visible without scrolling; window={self.root.geometry()}, table={self.app.table.winfo_height()}, scale={self.app.ui_scale}")
         self.assertLessEqual(last[1] + last[3], self.app.table.winfo_height())
         self.assertEqual(tuple(self.app.table["displaycolumns"]), ("name", "singer", "album"))
         self.app.set_checked(0, True)
