@@ -162,6 +162,8 @@ class PaginationUI(unittest.TestCase):
 
     def test_default_window_shows_all_ten_rows_with_graphic_checkboxes(self):
         self.first_page()
+        # Test the requested layout independently of the runner's desktop size.
+        self.root.maxsize(2400, 1640)
         self.root.deiconify()
         self.root.update()
         last = self.app.table.bbox("9")
