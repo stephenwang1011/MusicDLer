@@ -5,7 +5,9 @@ $signingFile = Join-Path $project 'signing.properties'
 $keyFile = Join-Path $project 'release-signing.jks'
 Push-Location $project
 try {
-    if (-not (Test-Path -LiteralPath $signingFile)) {
+    if ($env:MUSICDL_CI_RELEASE_SIGNING -eq 'true') {
+        if (-not (Test-Path -LiteralPath $keyFile)) { throw 'CI release keystore missing' }
+    } elseif (-not $UseTestCertificate -and -not (Test-Path -LiteralPath $signingFile)) {
         if (Test-Path -LiteralPath $keyFile) { throw 'Signing properties missing. Restore them before building; do not replace the existing key.' }
         $random = New-Object byte[] 32
         [Security.Cryptography.RandomNumberGenerator]::Create().GetBytes($random)

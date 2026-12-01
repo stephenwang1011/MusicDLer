@@ -64,6 +64,23 @@ Run from the repository root:
 
 The script collects the Windows ZIP and Android APK into `musicdl-releases/`. Use `-SkipWindows` or `-SkipAndroid` to build only one platform.
 
+## GitHub Actions Packages
+
+The [Build Windows and Android workflow](https://github.com/stephenwang1011/MusicDLer/actions/workflows/build.yml) runs automatically on pushes to `main` and tags starting with `v`. You can also start it from **Actions → Build Windows and Android → Run workflow**.
+
+The Windows and Android jobs run independently. After a successful build, download the `MusicDLer-Windows-x64-*` and `MusicDLer-Android-*` artifacts from the workflow run's **Artifacts** section. They contain the portable Windows ZIP or Android Release APK, plus SHA-256 checksums. Packages are retained for 30 days; test reports are retained for seven days. The workflow does not create a GitHub Release.
+
+For Android releases with a stable signing identity, configure all four repository **Settings → Secrets and variables → Actions** secrets:
+
+| Secret | Value |
+| --- | --- |
+| `ANDROID_KEYSTORE_BASE64` | Base64-encoded release keystore file |
+| `ANDROID_STORE_PASSWORD` | Keystore password |
+| `ANDROID_KEY_ALIAS` | Signing key alias |
+| `ANDROID_KEY_PASSWORD` | Signing key password |
+
+Keep using the same keystore for APK updates. Without these secrets, CI produces a test-certificate Release APK; its signing identity may change across runs, so it is not intended for reliable in-place upgrades. Providing only some of the secrets fails the build rather than silently changing signing mode. Signing files are never uploaded as artifacts.
+
 ## Tests
 
 Windows regression tests:

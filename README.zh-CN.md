@@ -48,6 +48,23 @@ cd musicdl-android
 
 联合构建：在仓库根目录执行 `.\build-musicdl.ps1`，产物汇总到 `musicdl-releases/`。
 
+## GitHub Actions 自动打包
+
+推送到 `main`、推送以 `v` 开头的标签，或在 **Actions → Build Windows and Android → Run workflow** 手动运行，均会分别构建 Windows 和 Android。
+
+构建成功后，在该次运行页面的 **Artifacts** 下载 `MusicDLer-Windows-x64-*` 和 `MusicDLer-Android-*`。内含 Windows 免安装 ZIP 或 Android Release APK，以及 SHA-256 校验文件。安装包保留 30 天，测试报告保留 7 天；工作流不会创建 GitHub Release。
+
+需要安卓包保持固定签名、支持后续覆盖升级时，在仓库 **Settings → Secrets and variables → Actions** 配置全部四项：
+
+| Secret | 内容 |
+| --- | --- |
+| `ANDROID_KEYSTORE_BASE64` | 发布签名密钥文件的 Base64 内容 |
+| `ANDROID_STORE_PASSWORD` | 密钥库密码 |
+| `ANDROID_KEY_ALIAS` | 签名密钥别名 |
+| `ANDROID_KEY_PASSWORD` | 签名密钥密码 |
+
+未配置时，CI 生成测试证书签名的 Release APK，签名可能随运行变化，不能保证覆盖升级。仅配置部分签名项时会明确失败。签名文件不作为产物上传。
+
 ## 测试
 
 ```powershell

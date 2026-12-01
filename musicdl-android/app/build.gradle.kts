@@ -8,6 +8,7 @@ plugins {
 val signing = Properties().apply {
     rootProject.file("signing.properties").takeIf { it.exists() }?.inputStream()?.use(::load)
 }
+val ciReleaseSigning = System.getenv("MUSICDL_CI_RELEASE_SIGNING") == "true"
 android {
     namespace = "com.musicdl.android"
     compileSdk = 35
@@ -20,11 +21,11 @@ android {
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
     signingConfigs {
-        if (signing.isNotEmpty()) create("release") {
-            storeFile = rootProject.file(signing.getProperty("storeFile"))
-            storePassword = signing.getProperty("storePassword")
-            keyAlias = signing.getProperty("keyAlias")
-            keyPassword = signing.getProperty("keyPassword")
+        if (ciReleaseSigning || signing.isNotEmpty()) create("release") {
+            storeFile = rootProject.file(if (ciReleaseSigning) "release-signing.jks" else signing.getProperty("storeFile"))
+            storePassword = if (ciReleaseSigning) System.getenv("MUSICDL_STORE_PASSWORD") else signing.getProperty("storePassword")
+            keyAlias = if (ciReleaseSigning) System.getenv("MUSICDL_KEY_ALIAS") else signing.getProperty("keyAlias")
+            keyPassword = if (ciReleaseSigning) System.getenv("MUSICDL_KEY_PASSWORD") else signing.getProperty("keyPassword")
         }
     }
     buildTypes {
@@ -33,7 +34,7 @@ android {
             isShrinkResources = true
             proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
             if (project.hasProperty("useTestCertificate")) signingConfig = signingConfigs.getByName("debug")
-            else if (signing.isNotEmpty()) signingConfig = signingConfigs.getByName("release")
+            else if (ciReleaseSigning || signing.isNotEmpty()) signingConfig = signingConfigs.getByName("release")
         }
     }
     compileOptions {
