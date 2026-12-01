@@ -141,3 +141,64 @@ jobs:
         run: |
           Remove-Item -LiteralPath musicdl-android/release-signing.jks -Force -ErrorAction SilentlyContinue
           Remove-Item -LiteralPath musicdl-android/signing.properties -Force -ErrorAction SilentlyContinue
+
+  release:
+    name: Publish GitHub Release
+    needs: [windows, android]
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
+      - name: Download both platform packages
+        uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7
+        with:
+          pattern: MusicDLer-*
+          merge-multiple: true
+          path: release-assets
+      - name: Check release attachments
+        shell: bash
+        run: |
+          set -euo pipefail
+          shopt -s nullglob
+          windows=(release-assets/MusicDLer-Windows-x64-Portable-*.zip)
+          android=(release-assets/MusicDLer-Android-*.apk)
+          checksums=(release-assets/*.sha256)
+          if (( ${#windows[@]} != 1 || ${#android[@]} != 1 || ${#checksums[@]} != 2 )); then
+            echo 'Expected one Windows ZIP, one Android APK, and two checksum files.' >&2
+            exit 1
+          fi
+          # Windows writes CRLF; normalize checksum text for Linux consumers.
+          sed -i 's/\r$//' "${checksums[@]}"
+          (cd release-assets && sha256sum --check --strict ./*.sha256)
+      - name: Create release and upload packages
+        shell: bash
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_REPO: ${{ github.repository }}
+          RELEASE_TAG: ${{ github.ref_name }}
+        run: |
+          set -euo pipefail
+          files=(release-assets/*.zip release-assets/*.apk release-assets/*.sha256)
+          notes="$RUNNER_TEMP/musicdler-release-notes.md"
+          printf '%s\n' \
+            '## Downloads' \
+            '' \
+            '- Windows: extract the portable ZIP and run MusicDLer.exe.' \
+            '- Android: install the APK (Android 10 or later).' \
+            '- SHA-256 checksum files are included for both packages.' \
+            '' \
+            'Both platform builds and their automated checks passed before publication.' \
+            'The release tag identifies this combined build; platform app versions are managed independently.' > "$notes"
+          if compgen -G 'release-assets/*-device-release.apk' > /dev/null; then
+            printf '\n%s\n' 'Android signing: this APK uses a CI test certificate. Its signing identity can change between builds; in-place upgrades are not guaranteed.' >> "$notes"
+          fi
+          if gh release view "$RELEASE_TAG" > /dev/null 2>&1; then
+            gh release upload "$RELEASE_TAG" "${files[@]}" --clobber
+          else
+            gh release create "$RELEASE_TAG" "${files[@]}" --verify-tag --draft \
+              --title "MusicDLer $RELEASE_TAG" --notes-file "$notes"
+          fi
+          gh release edit "$RELEASE_TAG" --draft=false
+          gh release view "$RELEASE_TAG" --json url --jq .url >> "$GITHUB_STEP_SUMMARY"

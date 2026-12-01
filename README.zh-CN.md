@@ -52,7 +52,16 @@ cd musicdl-android
 
 推送到 `main`、推送以 `v` 开头的标签，或在 **Actions → Build Windows and Android → Run workflow** 手动运行，均会分别构建 Windows 和 Android。
 
-构建成功后，在该次运行页面的 **Artifacts** 下载 `MusicDLer-Windows-x64-*` 和 `MusicDLer-Android-*`。内含 Windows 免安装 ZIP 或 Android Release APK，以及 SHA-256 校验文件。安装包保留 30 天，测试报告保留 7 天；工作流不会创建 GitHub Release。
+构建成功后，在该次运行页面的 **Artifacts** 下载 `MusicDLer-Windows-x64-*` 和 `MusicDLer-Android-*`。内含 Windows 免安装 ZIP 或 Android Release APK，以及 SHA-256 校验文件。安装包保留 30 天，测试报告保留 7 天。
+
+推送以 `v` 开头的版本标签时，两个平台都构建成功后会自动创建 [GitHub Release](https://github.com/stephenwang1011/MusicDLer/releases)，校验 SHA-256 并上传 Windows ZIP、Android APK 和两个校验文件。普通 `main` 推送及在分支上手动运行只上传 Actions 产物。Release 附件不受 Actions 产物保留期限制。
+
+```powershell
+git tag v1.0.0
+git push origin v1.0.0
+```
+
+每次新发布使用新标签；重新运行同一标签的构建会更新对应 Release 的附件。整套发布的标签与 Windows、Android 各自的应用版本号独立管理。
 
 需要安卓包保持固定签名、支持后续覆盖升级时，在仓库 **Settings → Secrets and variables → Actions** 配置全部四项：
 

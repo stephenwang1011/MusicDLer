@@ -68,7 +68,16 @@ The script collects the Windows ZIP and Android APK into `musicdl-releases/`. Us
 
 The [Build Windows and Android workflow](https://github.com/stephenwang1011/MusicDLer/actions/workflows/build.yml) runs automatically on pushes to `main` and tags starting with `v`. You can also start it from **Actions → Build Windows and Android → Run workflow**.
 
-The Windows and Android jobs run independently. After a successful build, download the `MusicDLer-Windows-x64-*` and `MusicDLer-Android-*` artifacts from the workflow run's **Artifacts** section. They contain the portable Windows ZIP or Android Release APK, plus SHA-256 checksums. Packages are retained for 30 days; test reports are retained for seven days. The workflow does not create a GitHub Release.
+The Windows and Android jobs run independently. After a successful build, download the `MusicDLer-Windows-x64-*` and `MusicDLer-Android-*` artifacts from the workflow run's **Artifacts** section. They contain the portable Windows ZIP or Android Release APK, plus SHA-256 checksums. Packages are retained for 30 days; test reports are retained for seven days.
+
+Pushing a tag starting with `v` also publishes a [GitHub Release](https://github.com/stephenwang1011/MusicDLer/releases) after **both** builds succeed. The release job verifies the checksums and attaches the Windows ZIP, Android APK, and both checksum files. Ordinary pushes to `main` and manual runs on a branch only upload Actions artifacts. Release attachments are not subject to the Actions artifact retention period.
+
+```powershell
+git tag v1.0.0
+git push origin v1.0.0
+```
+
+Choose a new tag for each new release. Rerunning a tagged build updates its existing release attachments. The combined release tag and the individual platform app versions are managed independently.
 
 For Android releases with a stable signing identity, configure all four repository **Settings → Secrets and variables → Actions** secrets:
 
