@@ -30,34 +30,6 @@ jobs:
           python-version: '3.12'
           cache: pip
           cache-dependency-path: musicdl-windows/requirements-build.txt
-      - name: Set desktop size for GUI tests
-        run: |
-          Add-Type @'
-          using System;
-          using System.Runtime.InteropServices;
-          [StructLayout(LayoutKind.Explicit, Size = 220)]
-          public struct DisplayMode {
-              [FieldOffset(68)] public ushort Size;
-              [FieldOffset(72)] public uint Fields;
-              [FieldOffset(172)] public uint Width;
-              [FieldOffset(176)] public uint Height;
-          }
-          public static class DisplaySettings {
-              [DllImport("user32.dll", CharSet = CharSet.Unicode)]
-              public static extern bool EnumDisplaySettings(string device, int mode, ref DisplayMode settings);
-              [DllImport("user32.dll", CharSet = CharSet.Unicode)]
-              public static extern int ChangeDisplaySettings(ref DisplayMode settings, uint flags);
-          }
-          '@
-          $mode = [DisplayMode]::new()
-          $mode.Size = 220
-          if (-not [DisplaySettings]::EnumDisplaySettings($null, -1, [ref]$mode)) { throw 'Cannot read desktop settings' }
-          Write-Output "Initial desktop: $($mode.Width)x$($mode.Height)"
-          $mode.Width = 1920
-          $mode.Height = 1080
-          $mode.Fields = 0x180000
-          $result = [DisplaySettings]::ChangeDisplaySettings([ref]$mode, 0)
-          if ($result -ne 0) { throw "Cannot set GUI test desktop size: $result" }
       - name: Test and build portable application
         run: ./musicdl-windows/build.ps1 -InstallBuildDependencies -CreateZip
       - name: Write ZIP checksum

@@ -162,7 +162,12 @@ class PaginationUI(unittest.TestCase):
 
     def test_default_window_shows_all_ten_rows_with_graphic_checkboxes(self):
         self.first_page()
+        # A headless Windows runner has no resizable desktop. Lay out the client
+        # area directly so the window manager cannot clamp it to that desktop.
+        self.root.overrideredirect(True)
+        self.root.maxsize(2400, 1640)
         self.root.deiconify()
+        self.root.geometry("1200x820+0+0")
         self.root.update()
         last = self.app.table.bbox("9")
         self.assertTrue(last, f"The tenth song must be visible without scrolling; window={self.root.geometry()}, table={self.app.table.winfo_height()}, scale={self.app.ui_scale}")
