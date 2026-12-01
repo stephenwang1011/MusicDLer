@@ -1,0 +1,335 @@
+package com.musicdl.android
+
+import android.Manifest
+import android.app.Application
+import android.content.ClipData
+import android.content.Intent
+import android.net.Uri
+import android.os.Build
+import android.os.Bundle
+import android.provider.DocumentsContract
+import androidx.activity.ComponentActivity
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.compose.setContent
+import androidx.activity.enableEdgeToEdge
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.*
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
+import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import androidx.lifecycle.AndroidViewModel
+import androidx.lifecycle.ViewModelProvider
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.lifecycle.viewModelScope
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.launch
+
+data class SearchUi(
+    val keyword: String = "", val source: Source = Source.NETEASE, val quality: Quality = Quality.LOSSLESS,
+    val page: Int = 1, val result: SearchPage = SearchPage(emptyList(), 0),
+    val selected: Set<String> = emptySet(), val busy: Boolean = false, val searched: Boolean = false,
+    val error: String = "", val elapsed: Long = 0
+)
+
+class MusicViewModel(app: Application) : AndroidViewModel(app) {
+    private val application = app as MusicApp
+    val downloads = application.downloads
+    private val prefs = app.getSharedPreferences("settings", android.content.Context.MODE_PRIVATE)
+    val ui = MutableStateFlow(SearchUi())
+    val tree = MutableStateFlow(prefs.getString("tree", "").orEmpty())
+    val treeName = MutableStateFlow(prefs.getString("treeName", "下载/MusicDL").orEmpty())
+    val dialog = MutableStateFlow("")
+    private var search: Job? = null
+    private val pages = mutableMapOf<Int, SearchPage>()
+    private var query = ""
+    private var revision = 0
+    fun keyword(value: String) { ui.update { it.copy(keyword = value) } }
+    fun source(source: Source) {
+        search?.cancel(); revision++; pages.clear(); query = ""
+        ui.update { SearchUi(keyword = it.keyword, source = source) }
+    }
+    fun quality(quality: Quality) { ui.update { it.copy(quality = quality) } }
+    fun select(key: String) { ui.update { it.copy(selected = if (key in it.selected) it.selected - key else it.selected + key) } }
+    fun all() { ui.update { it.copy(selected = if (it.selected.size == it.result.songs.size) emptySet() else it.result.songs.map { s -> s.key }.toSet()) } }
+    fun cancelSearch() { revision++; search?.cancel(); ui.update { it.copy(busy = false, error = "搜索已停止") } }
+    fun search(page: Int = 1) {
+        val snapshot = ui.value
+        val text = if (page == 1) snapshot.keyword.trim() else query
+        if (text.isEmpty() || page !in 1..5) return
+        search?.cancel()
+        val ticket = ++revision
+        if (page == 1) { query = text; pages.clear() }
+        pages[page]?.let { cached -> ui.update { it.copy(page = page, result = cached, selected = emptySet(), busy = false, error = "", searched = true) }; return }
+        ui.update { it.copy(busy = true, error = "", selected = emptySet()) }
+        search = viewModelScope.launch {
+            val started = System.currentTimeMillis()
+            try {
+                val result = application.providers.search(snapshot.source, text, page)
+                if (ticket != revision) return@launch
+                pages[page] = result
+                ui.update { it.copy(page = page, result = result, busy = false, searched = true, elapsed = System.currentTimeMillis() - started) }
+            } catch (_: CancellationException) { }
+            catch (e: Exception) { if (ticket == revision) ui.update { it.copy(busy = false, searched = true, error = e.message.orEmpty().take(180)) } }
+        }
+    }
+    fun download() {
+        val snapshot = ui.value
+        val songs = snapshot.result.songs.filter { it.key in snapshot.selected }
+        try {
+            val count = downloads.enqueue(songs, snapshot.quality, tree.value)
+            dialog.value = if (count == 0) "所选歌曲已在下载中" else "已添加 $count 首到下载任务"
+            ui.update { it.copy(selected = emptySet()) }
+        } catch (e: Exception) { dialog.value = e.message.orEmpty() }
+    }
+    fun retry(task: DownloadTask) { try { downloads.retry(task.id) } catch (e: Exception) { dialog.value = e.message.orEmpty() } }
+    fun setTree(uri: Uri?, name: String = "下载/MusicDL") {
+        tree.value = uri?.toString().orEmpty(); treeName.value = name
+        prefs.edit().putString("tree", tree.value).putString("treeName", name).apply()
+    }
+}
+
+class MainActivity : ComponentActivity() {
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        enableEdgeToEdge()
+        val model = ViewModelProvider(this)[MusicViewModel::class.java]
+        setContent { MusicTheme { MusicScreen(model) } }
+    }
+}
+
+@Composable internal fun MusicScreen(model: MusicViewModel) {
+    val ui by model.ui.collectAsStateWithLifecycle()
+    val tasks by model.downloads.tasks.collectAsStateWithLifecycle()
+    val treeName by model.treeName.collectAsStateWithLifecycle()
+    val dialog by model.dialog.collectAsStateWithLifecycle()
+    val active = tasks.count { it.state.active }
+    var tab by rememberSaveable { mutableIntStateOf(0) }
+    val context = LocalContext.current
+    val permission = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { }
+    val picker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocumentTree()) { uri ->
+        if (uri != null) try {
+            context.contentResolver.takePersistableUriPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION)
+            model.setTree(uri, androidx.documentfile.provider.DocumentFile.fromTreeUri(context, uri)?.name ?: "自选目录")
+        } catch (_: Exception) { model.dialog.value = "无法获取目录权限，请重新选择" }
+    }
+    val download: () -> Unit = {
+        if (Build.VERSION.SDK_INT >= 33 && context.checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != android.content.pm.PackageManager.PERMISSION_GRANTED)
+            permission.launch(Manifest.permission.POST_NOTIFICATIONS)
+        model.download()
+    }
+    Scaffold(containerColor = MaterialTheme.colorScheme.background,
+        topBar = {
+            Row(Modifier.fillMaxWidth().statusBarsPadding().padding(horizontal = 20.dp, vertical = 16.dp), verticalAlignment = Alignment.CenterVertically) {
+                Icon(painterResource(R.drawable.ic_musicdl), null, Modifier.size(36.dp), tint = Color.Unspecified)
+                Spacer(Modifier.width(12.dp))
+                Column(Modifier.weight(1f)) {
+                    Text("MusicDLer", fontSize = 23.sp, fontWeight = FontWeight.Bold)
+                    Text(if (tab == 0) "音乐搜索" else if (tab == 1) "下载任务" else "偏好设置", fontSize = 12.sp, color = Muted)
+                }
+                Text("v${BuildConfig.VERSION_NAME}", style = MaterialTheme.typography.labelSmall, color = Muted)
+            }
+        }, bottomBar = {
+            NavigationBar(containerColor = MaterialTheme.colorScheme.surface) {
+                listOf("搜索", "下载", "设置").forEachIndexed { index, label ->
+                    NavigationBarItem(selected = tab == index, onClick = { tab = index }, icon = {
+                        BadgedBox(badge = { if (index == 1 && active > 0) Badge { Text("$active") } }) {
+                            Icon(when (index) { 0 -> Icons.Default.Search; 1 -> Icons.Default.List; else -> Icons.Default.Settings }, label)
+                        }
+                    }, label = { Text(label) })
+                }
+            }
+        }) { insets ->
+        Box(Modifier.padding(insets).imePadding().fillMaxSize()) {
+            when (tab) {
+                0 -> SearchScreen(ui, model, download)
+                1 -> TaskScreen(tasks, model)
+                else -> SettingsScreen(treeName, { picker.launch(null) }, { model.setTree(null) })
+            }
+        }
+    }
+    if (dialog.isNotEmpty()) AlertDialog(onDismissRequest = { model.dialog.value = "" },
+        modifier = Modifier.solidDialogModifier(), containerColor = MaterialTheme.colorScheme.surface, tonalElevation = 0.dp, shape = RoundedCornerShape(24.dp),
+        title = { Text(if (dialog.startsWith("已添加")) "已加入下载" else "提示") }, text = { Text(dialog) },
+        confirmButton = { TextButton(onClick = { model.dialog.value = "" }) { Text("确定") } },
+        dismissButton = { if (dialog.startsWith("已添加")) TextButton(onClick = { model.dialog.value = ""; tab = 1 }) { Text("查看任务") } })
+}
+
+@Composable private fun <T> Choice(label: String, current: T, options: List<T>, name: (T) -> String, modifier: Modifier = Modifier, choose: (T) -> Unit) {
+    var expanded by remember { mutableStateOf(false) }
+    Box(modifier) {
+        Surface(onClick = { expanded = true }, modifier = Modifier.fillMaxWidth().frostedGlassCard(RoundedCornerShape(8.dp)), shape = RoundedCornerShape(8.dp), color = Color.Transparent) {
+            Row(Modifier.fillMaxWidth().padding(start = 12.dp, end = 8.dp, top = 8.dp, bottom = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+                Column(Modifier.weight(1f)) {
+                    Text(label, style = MaterialTheme.typography.labelSmall, color = Muted)
+                    Text(name(current), style = MaterialTheme.typography.bodyMedium, maxLines = 2)
+                }
+                Icon(Icons.Default.ArrowDropDown, "选择$label", tint = Muted)
+            }
+        }
+        DropdownMenu(expanded = expanded, onDismissRequest = { expanded = false }) {
+            options.forEach { option -> DropdownMenuItem(text = { Text(name(option)) }, onClick = { expanded = false; choose(option) },
+                trailingIcon = { if (current == option) Icon(Icons.Default.Check, null, tint = MaterialTheme.colorScheme.primary) }) }
+        }
+    }
+}
+
+@Composable private fun SearchScreen(ui: SearchUi, model: MusicViewModel, download: () -> Unit) {
+    val keyboard = LocalSoftwareKeyboardController.current
+    Column(Modifier.fillMaxSize()) {
+        Column(Modifier.padding(horizontal = 16.dp).padding(bottom = 16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                OutlinedTextField(value = ui.keyword, onValueChange = model::keyword, modifier = Modifier.weight(1f),
+                    placeholder = { Text("歌曲 / 歌手") }, singleLine = true,
+                    leadingIcon = { Icon(Icons.Default.Search, null) }, keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
+                    keyboardActions = KeyboardActions(onSearch = { keyboard?.hide(); model.search() }))
+                FilledTonalIconButton(onClick = { keyboard?.hide(); model.search() }, enabled = ui.keyword.isNotBlank() && !ui.busy, modifier = Modifier.size(52.dp)) { Icon(Icons.Default.Search, "搜索") }
+            }
+            Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                Choice("音乐源", ui.source, Source.entries, { it.label }, Modifier.weight(1f), model::source)
+                Choice("下载音质", ui.quality, Quality.options(ui.source), { it.label }, Modifier.weight(1f), model::quality)
+            }
+        }
+        Row(Modifier.fillMaxWidth().padding(start = 16.dp, end = 8.dp, top = 8.dp, bottom = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+            Text("歌曲列表", style = MaterialTheme.typography.titleSmall, modifier = Modifier.weight(1f))
+            if (ui.result.songs.isNotEmpty()) {
+                Text("已选 ${ui.selected.size}", style = MaterialTheme.typography.labelMedium, color = Muted)
+                TextButton(onClick = model::all) { Text(if (ui.selected.size == ui.result.songs.size) "取消选择" else "全选本页") }
+            }
+        }
+        if (ui.busy) {
+            Row(Modifier.padding(horizontal = 16.dp), verticalAlignment = Alignment.CenterVertically) {
+                Text("正在搜索…", Modifier.weight(1f), color = Muted, style = MaterialTheme.typography.bodySmall)
+                TextButton(onClick = model::cancelSearch) { Icon(Icons.Default.Close, null, Modifier.size(16.dp)); Text("停止搜索") }
+            }
+            LinearProgressIndicator(Modifier.fillMaxWidth())
+        }
+        if (ui.error.isNotEmpty()) Text(ui.error, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall, modifier = Modifier.padding(16.dp))
+        Box(Modifier.weight(1f).fillMaxWidth().padding(horizontal = 12.dp)) {
+            if (ui.result.songs.isEmpty()) {
+                Column(Modifier.align(Alignment.Center).padding(24.dp), horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                    Icon(Icons.Default.Search, null, Modifier.size(40.dp), tint = Muted)
+                    Text(if (ui.busy) "正在搜索…" else if (ui.searched) "暂无歌曲" else "搜索歌曲", color = Muted)
+                }
+            } else LazyColumn(Modifier.fillMaxSize()) {
+                items(ui.result.songs, key = { it.key }) { song ->
+                    Row(Modifier.fillMaxWidth().background(if (song.key in ui.selected) MaterialTheme.colorScheme.primaryContainer else Color.Transparent)
+                        .clickable { model.select(song.key) }.padding(end = 14.dp, top = 6.dp, bottom = 6.dp), verticalAlignment = Alignment.CenterVertically) {
+                        Checkbox(checked = song.key in ui.selected, onCheckedChange = { model.select(song.key) })
+                        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                            Text(song.title, style = MaterialTheme.typography.bodyLarge, fontWeight = FontWeight.Medium, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                            Text(listOf(song.artist, song.album).filter { it.isNotBlank() }.joinToString(" · "), style = MaterialTheme.typography.bodySmall, color = Muted, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                        }
+                    }
+                    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(.6f), modifier = Modifier.padding(start = 48.dp, end = 14.dp))
+                }
+            }
+        }
+        Row(Modifier.fillMaxWidth().padding(horizontal = 12.dp), verticalAlignment = Alignment.CenterVertically) {
+            Text(if (ui.result.total > 0) "最多 ${ui.result.total} 首" else "", color = Muted, style = MaterialTheme.typography.labelSmall, modifier = Modifier.weight(1f))
+            IconButton(onClick = { model.search(ui.page - 1) }, enabled = !ui.busy && ui.page > 1) { Icon(Icons.Default.KeyboardArrowLeft, "上一页") }
+            Text("${ui.page} / ${ui.result.pages}", style = MaterialTheme.typography.labelMedium, color = Muted)
+            IconButton(onClick = { model.search(ui.page + 1) }, enabled = !ui.busy && ui.page < ui.result.pages) { Icon(Icons.Default.KeyboardArrowRight, "下一页") }
+        }
+        Button(onClick = download, enabled = ui.selected.isNotEmpty(), shape = RoundedCornerShape(8.dp), modifier = Modifier.fillMaxWidth().padding(start = 16.dp, end = 16.dp, bottom = 12.dp).heightIn(min = 48.dp)) {
+            Icon(Icons.Default.Add, null); Spacer(Modifier.width(8.dp)); Text(if (ui.selected.isEmpty()) "下载选中歌曲" else "下载选中歌曲 (${ui.selected.size})")
+        }
+    }
+}
+
+@Composable private fun TaskScreen(tasks: List<DownloadTask>, model: MusicViewModel) {
+    val context = LocalContext.current
+    val active = tasks.count { it.state.active }
+    Column(Modifier.fillMaxSize()) {
+        Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+            Text("进行中 $active / 10", style = MaterialTheme.typography.titleSmall, modifier = Modifier.weight(1f))
+            if (active > 0) Button(onClick = model.downloads::cancelAll, colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.error), shape = RoundedCornerShape(6.dp)) {
+                Icon(Icons.Default.Close, null, Modifier.size(18.dp)); Spacer(Modifier.width(4.dp)); Text("停止全部")
+            } else TextButton(onClick = model.downloads::clearFinished, enabled = tasks.isNotEmpty()) { Text("清空记录") }
+        }
+        if (tasks.isEmpty()) Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) { Text("暂无下载任务", color = Muted) }
+        else LazyColumn(contentPadding = PaddingValues(start = 12.dp, end = 12.dp, bottom = 12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            items(tasks, key = { it.id }) { task ->
+                Card(modifier = Modifier.frostedGlassCard(), shape = RoundedCornerShape(16.dp), colors = CardDefaults.cardColors(containerColor = Color.Transparent)) {
+                    Column(Modifier.fillMaxWidth().padding(14.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Column(Modifier.weight(1f)) {
+                                Text(task.song.title, style = MaterialTheme.typography.titleSmall, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                                Text("${task.song.artist} · ${task.song.source.label}", style = MaterialTheme.typography.bodySmall, color = Muted, maxLines = 2)
+                            }
+                            if (task.state.active && task.state != TaskState.SAVING) IconButton(onClick = { model.downloads.cancel(task.id) }) { Icon(Icons.Default.Close, "停止 ${task.song.title}", tint = MaterialTheme.colorScheme.error) }
+                            else if (task.state == TaskState.SUCCESS) IconButton(onClick = {
+                                try { context.startActivity(Intent(Intent.ACTION_VIEW).setDataAndType(Uri.parse(task.uri), "audio/*").addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)) }
+                                catch (_: Exception) { model.dialog.value = "没有可打开此音频的应用" }
+                            }) { Icon(Icons.Default.PlayArrow, "打开歌曲", tint = MaterialTheme.colorScheme.primary) }
+                            else if (!task.state.active) IconButton(onClick = { model.retry(task) }) { Icon(Icons.Default.Refresh, "重试 ${task.song.title}", tint = MaterialTheme.colorScheme.primary) }
+                        }
+                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(5.dp)) {
+                            val color = when (task.state) { TaskState.SUCCESS -> Good; TaskState.FAILED -> MaterialTheme.colorScheme.error; else -> Muted }
+                            if (task.state == TaskState.SUCCESS) Icon(Icons.Default.Check, null, Modifier.size(16.dp), tint = color)
+                            Text(task.state.label, color = color, style = MaterialTheme.typography.labelMedium)
+                            Text(task.qualityText, modifier = Modifier.weight(1f), color = Muted, style = MaterialTheme.typography.labelSmall)
+                        }
+                        Text(task.message, style = MaterialTheme.typography.bodySmall, color = Muted)
+                        if (task.state.active) {
+                            if (task.progress == null) LinearProgressIndicator(Modifier.fillMaxWidth())
+                            else LinearProgressIndicator(progress = { task.progress }, modifier = Modifier.fillMaxWidth())
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable private fun SettingsScreen(treeName: String, choose: () -> Unit, reset: () -> Unit) {
+    val context = LocalContext.current
+    var showLicenses by remember { mutableStateOf(false) }
+    Column(Modifier.fillMaxSize().padding(20.dp), verticalArrangement = Arrangement.spacedBy(16.dp)) {
+        Text("下载位置", style = MaterialTheme.typography.titleMedium)
+        Text(treeName, style = MaterialTheme.typography.bodyMedium, color = Muted)
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            OutlinedButton(onClick = choose) { Icon(Icons.Default.Edit, null, Modifier.size(18.dp)); Spacer(Modifier.width(6.dp)); Text("选择目录") }
+            TextButton(onClick = reset) { Text("恢复默认") }
+        }
+        HorizontalDivider()
+        Text("MusicDLer Android", style = MaterialTheme.typography.titleMedium)
+        Text("版本 ${BuildConfig.VERSION_NAME}", style = MaterialTheme.typography.bodySmall, color = Muted)
+        TextButton(onClick = { context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse("https://github.com/stephenwang1011/MusicDLer"))) }) { Text("开源项目") }
+        TextButton(onClick = { showLicenses = true }) { Text("开源许可") }
+    }
+    if (showLicenses) {
+        val text = remember { context.assets.list("licenses").orEmpty().sorted().joinToString("\n\n") { name ->
+            context.assets.open("licenses/$name").bufferedReader().use { it.readText() }
+        } }
+        AlertDialog(onDismissRequest = { showLicenses = false }, modifier = Modifier.solidDialogModifier(),
+            containerColor = MaterialTheme.colorScheme.surface, tonalElevation = 0.dp, shape = RoundedCornerShape(24.dp),
+            title = { Text("开源许可") }, text = {
+                Text(text, style = MaterialTheme.typography.bodySmall, modifier = Modifier.heightIn(max = 360.dp).verticalScroll(rememberScrollState()))
+            }, confirmButton = { TextButton(onClick = { showLicenses = false }) { Text("关闭") } })
+    }
+}

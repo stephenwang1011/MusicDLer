@@ -1,0 +1,4 @@
+-dontwarn java.awt.**
+-dontwarn javax.imageio.**
+-dontwarn sun.misc.**
+-keep class org.jaudiotagger.tag.images.AndroidArtwork { *; }

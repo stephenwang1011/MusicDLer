@@ -1,0 +1,77 @@
+MusicDLer Windows GUI 1.5.0
+Based on musicdl 2.14.2 by CharlesPikachu / Zhenchao Jin.
+Source: https://github.com/CharlesPikachu/musicdl
+musicdl license: PolyForm Noncommercial 1.0.0
+Upstream README also restricts redistribution of packaged distributions without permission.
+This locally built portable copy is for the requesting user's personal, noncommercial use.
+Do not publicly redistribute this package without checking the upstream author's permission.
+UI icons: Lucide 0.468.0 (ISC); license in licenses/Lucide/LICENSE
+Node.js and PyAV runtimes are omitted; the five supported music sources do not require them.
+
+Build environment dependency versions and declared licenses (includes build-only and omitted optional runtimes):
+pyinstaller 6.22.3: GPLv2-or-later with a special exception which allows to use PyInstaller to build and distribute non-free programs (including commercial ones)
+setuptools 84.2.1: MIT
+pywin32-ctypes 0.2.3: BSD-3-Clause
+pyinstaller-hooks-contrib 2026.10: See bundled license / project metadata
+packaging 26.4: Apache-2.0 OR BSD-2-Clause
+pefile 2024.8.26: MIT
+altgraph 0.17.5: MIT
+pillow 13.0.0: MIT-CMU
+musicdl 2.14.2: PolyForm-Noncommercial-1.0.0
+typing_extensions 4.16.0: PSF-2.0
+websocket-client 1.9.2: Apache-2.0
+puremagic 2.3.0: MIT
+filetype 1.2.0: MIT
+brotli 1.2.1: MIT
+nodejs-wheel 24.19.0: Copyright 2023 Jinzhe Zeng
+
+Permission is hereby granted, free of charge, to any person obtaining a copy of this software and associated documentation files (the “Software”), to deal in the Software without restriction, including without limitation the rights to use, copy, modify, merge, publish, distribute, sublicense, and/or sell copies of the Software, and to permit persons to whom the Software is furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED “AS IS”, WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
+nodejs-wheel-binaries 24.19.0: See bundled license / project metadata
+prompt_toolkit 3.0.53: See bundled license / project metadata
+wcwidth 0.9.5: See bundled license / project metadata
+lxml 6.1.1: BSD-3-Clause
+platformdirs 4.14.8: MIT
+curl_cffi 0.17.0: MIT
+certifi 2026.10.19: MPL-2.0
+cffi 2.1.1: MIT-0
+pycparser 3.12: BSD-3-Clause
+tinytag 2.3.2: See bundled license / project metadata
+pywidevine 1.9.0: GPL-3.0-only
+requests 2.34.2: Apache-2.0
+urllib3 2.8.0: MIT
+idna 3.20: BSD-3-Clause
+charset-normalizer 3.5.2: MIT
+pymp4 1.4.0: Apache-2.0
+construct 2.8.8: MIT
+pycryptodome 3.24.1: BSD, Public Domain
+protobuf 6.33.6: 3-Clause BSD License
+click 8.5.1: BSD-3-Clause
+Unidecode 1.4.0: GPL
+PyYAML 6.0.4: MIT
+m3u8 6.0.0: MIT
+ytmusicapi 1.12.4: MIT
+mutagen 1.48.1: GPL-2.0-or-later
+tabulate 0.10.0: MIT
+av 17.1.0: BSD-3-Clause
+aigpy 2022.7.8.1: MIT Licence
+colorama 0.4.6: See bundled license / project metadata
+beautifulsoup4 4.15.0: MIT License
+soupsieve 4.1.3: MIT
+bleach 6.4.0: Apache Software License
+webencodings 0.6.1: See bundled license / project metadata
+emoji 2.16.0: See bundled license / project metadata
+rich 14.3.4: MIT
+Pygments 2.21.0: BSD-2-Clause
+markdown-it-py 4.3.0: See bundled license / project metadata
+mdurl 0.1.2: See bundled license / project metadata
+pathvalidate 3.3.1: MIT License
+fake-useragent 2.2.0: Apache-2.0
+cryptography 46.0.7: Apache-2.0 OR BSD-3-Clause
+orjson 3.13.0: MPL-2.0 AND (Apache-2.0 OR MIT)
+pycryptodomex 3.24.2: BSD, Public Domain
+prettytable 3.19.0: BSD-3-Clause
+json_repair 0.64.9: MIT

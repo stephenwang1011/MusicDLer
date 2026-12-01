@@ -1,0 +1,36 @@
+# Local outputs and downloaded music
+/musicdl_outputs/
+/musicdl-releases/
+**/dist/
+**/build/
+**/Downloads/
+**/data/
+**/__pycache__/
+*.py[cod]
+**/.gradle/
+**/.kotlin/
+**/.idea/
+**/.venv/
+**/venv/
+**/node_modules/
+
+# Local configuration and signing secrets
+.env
+.env.*
+!.env.example
+**/local.properties
+**/signing.properties
+*.jks
+*.keystore
+*.p12
+*.pfx
+*.pem
+*.key
+
+# Generated reports and dependency notices
+/musicdl-windows/source-search.json
+/musicdl-windows/source-self-test.json
+/musicdl-windows/licenses/
+*.log
+Thumbs.db
+.DS_Store
