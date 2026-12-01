@@ -14,6 +14,29 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+  source:
+    name: Source ZIP
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - name: Archive tracked source files
+        shell: bash
+        run: |
+          mkdir -p source-dist
+          git archive --format=zip --prefix=MusicDLer/ \
+            --output="source-dist/MusicDLer-Source-${GITHUB_SHA::7}.zip" HEAD
+      - name: Upload source package
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
+        with:
+          name: MusicDLer-Source-${{ github.run_number }}
+          path: source-dist/MusicDLer-Source-*.zip
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 30
+
   windows:
     name: Windows portable ZIP
     runs-on: windows-latest
@@ -144,7 +167,7 @@ jobs:
 
   release:
     name: Publish GitHub Release
-    needs: [windows, android]
+    needs: [source, windows, android]
     if: startsWith(github.ref, 'refs/tags/v')
     runs-on: ubuntu-latest
     timeout-minutes: 10
@@ -164,9 +187,10 @@ jobs:
           shopt -s nullglob
           windows=(release-assets/MusicDLer-Windows-x64-Portable-*.zip)
           android=(release-assets/MusicDLer-Android-*.apk)
+          source=(release-assets/MusicDLer-Source-*.zip)
           checksums=(release-assets/*.sha256)
-          if (( ${#windows[@]} != 1 || ${#android[@]} != 1 || ${#checksums[@]} != 2 )); then
-            echo 'Expected one Windows ZIP, one Android APK, and two checksum files.' >&2
+          if (( ${#source[@]} != 1 || ${#windows[@]} != 1 || ${#android[@]} != 1 || ${#checksums[@]} != 2 )); then
+            echo 'Expected source ZIP, Windows ZIP, Android APK, and two internal checksums.' >&2
             exit 1
           fi
           # Windows writes CRLF; normalize checksum text for Linux consumers.
@@ -180,16 +204,16 @@ jobs:
           RELEASE_TAG: ${{ github.ref_name }}
         run: |
           set -euo pipefail
-          files=(release-assets/*.zip release-assets/*.apk release-assets/*.sha256)
+          files=(release-assets/MusicDLer-Source-*.zip release-assets/MusicDLer-Windows-x64-Portable-*.zip release-assets/MusicDLer-Android-*.apk)
           notes="$RUNNER_TEMP/musicdler-release-notes.md"
           printf '%s\n' \
             '## Downloads' \
             '' \
+            '- Source: the source ZIP contains tracked project files only.' \
             '- Windows: extract the portable ZIP and run MusicDLer.exe.' \
             '- Android: install the APK (Android 10 or later).' \
-            '- SHA-256 checksum files are included for both packages.' \
             '' \
-            'Both platform builds and their automated checks passed before publication.' \
+            'Both platform builds, automated checks, and internal SHA-256 verification passed before publication.' \
             'The release tag identifies this combined build; platform app versions are managed independently.' > "$notes"
           if compgen -G 'release-assets/*-device-release.apk' > /dev/null; then
             printf '\n%s\n' 'Android signing: this APK uses a CI test certificate. Its signing identity can change between builds; in-place upgrades are not guaranteed.' >> "$notes"

@@ -52,9 +52,9 @@ cd musicdl-android
 
 推送到 `main`、推送以 `v` 开头的标签，或在 **Actions → Build Windows and Android → Run workflow** 手动运行，均会分别构建 Windows 和 Android。
 
-构建成功后，在该次运行页面的 **Artifacts** 下载 `MusicDLer-Windows-x64-*` 和 `MusicDLer-Android-*`。内含 Windows 免安装 ZIP 或 Android Release APK，以及 SHA-256 校验文件。安装包保留 30 天，测试报告保留 7 天。
+源码归档、Windows 构建和 Android 构建分别运行。在该次运行页面的 **Artifacts** 下载 `MusicDLer-Source-*`、`MusicDLer-Windows-x64-*` 和 `MusicDLer-Android-*`。产物保留 30 天，测试报告保留 7 天。
 
-推送以 `v` 开头的版本标签时，两个平台都构建成功后会自动创建 [GitHub Release](https://github.com/stephenwang1011/MusicDLer/releases)，校验 SHA-256 并上传 Windows ZIP、Android APK 和两个校验文件。普通 `main` 推送及在分支上手动运行只上传 Actions 产物。Release 附件不受 Actions 产物保留期限制。
+推送以 `v` 开头的版本标签时，三个任务都成功后会自动创建 [GitHub Release](https://github.com/stephenwang1011/MusicDLer/releases)，只上传三个主要附件：**源码 ZIP、Android APK、Windows 软件 ZIP**。SHA-256 只用于内部校验，不作为 Release 附件。普通 `main` 推送及在分支上手动运行只上传 Actions 产物。Release 附件不受 Actions 产物保留期限制。GitHub 还会自动附加其标准源码下载链接。
 
 ```powershell
 git tag v1.0.0
