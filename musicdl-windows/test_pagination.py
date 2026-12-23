@@ -172,7 +172,7 @@ class PaginationUI(unittest.TestCase):
         last = self.app.table.bbox("9")
         self.assertTrue(last, f"The tenth song must be visible without scrolling; window={self.root.geometry()}, table={self.app.table.winfo_height()}, scale={self.app.ui_scale}")
         self.assertLessEqual(last[1] + last[3], self.app.table.winfo_height())
-        self.assertEqual(tuple(self.app.table["displaycolumns"]), ("name", "singer", "album"))
+        self.assertEqual(tuple(self.app.table["displaycolumns"]), ("play", "name", "singer", "album"))
         self.app.set_checked(0, True)
         self.assertEqual(str(self.app.table.item("0", "image")[0]), str(self.app.check_icons[True]))
 

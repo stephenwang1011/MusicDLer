@@ -13,7 +13,7 @@ from quality_options import quality_label
 
 
 class SearchAnimation(unittest.TestCase):
-    def test_four_column_list_keeps_download_details_in_logs(self):
+    def test_play_column_keeps_download_details_in_logs(self):
         root = tk.Tk()
         root.withdraw()
         try:
@@ -22,7 +22,7 @@ class SearchAnimation(unittest.TestCase):
                 song = {"source": "QQMusicClient", "song_name": "歌曲", "singers": "歌手", "album": "专辑", "needs_resolution": True}
                 app._event({"type": "search_done", "songs": [song]})
                 columns = tuple(app.table.cget("columns"))
-                self.assertEqual(columns, ("checked", "name", "singer", "album"))
+                self.assertEqual(columns, ("checked", "play", "name", "singer", "album"))
                 self.assertEqual(len(app.table.item("0")["values"]), len(columns))
                 app.sync_quality()
                 self.assertEqual(str(app.quality_combo.cget("state")), "readonly")
@@ -39,7 +39,7 @@ class SearchAnimation(unittest.TestCase):
                 log = app.log_text.get("1.0", "end")
                 self.assertIn(quality_label("lossless", "QQMusicClient"), log)
                 self.assertIn("FLAC，20 MB", log)
-                self.assertEqual(tuple(app.table.item("0")["values"]), ("☐", "歌曲", "歌手", "专辑"))
+                self.assertEqual(tuple(app.table.item("0")["values"]), ("☐", "▶", "歌曲", "歌手", "专辑"))
         finally:
             root.destroy()
 
