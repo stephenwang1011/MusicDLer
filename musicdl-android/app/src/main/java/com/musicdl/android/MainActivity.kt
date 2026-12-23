@@ -463,6 +463,7 @@ class MainActivity : ComponentActivity() {
     }
 }
 
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable private fun PlayerScreen(state: PlayerUi, model: MusicViewModel) {
     val song = state.song ?: return
     val duration = state.durationMs.coerceAtLeast(1)
@@ -475,7 +476,6 @@ class MainActivity : ComponentActivity() {
         Row(Modifier.fillMaxWidth().statusBarsPadding().padding(vertical = 10.dp), verticalAlignment = Alignment.CenterVertically) {
             IconButton(onClick = model::closePlayer) { Icon(Icons.Default.ArrowBack, "返回歌曲列表") }
             Text("正在播放", style = MaterialTheme.typography.titleLarge, modifier = Modifier.weight(1f))
-            IconButton(onClick = model::stopPlayback) { Icon(Icons.Default.Close, "停止播放") }
         }
         Spacer(Modifier.height(18.dp))
         Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
@@ -500,7 +500,10 @@ class MainActivity : ComponentActivity() {
         }, onValueChangeFinished = {
             dragging = false
             model.seekTo(sliderPosition.toInt())
-        }, enabled = state.durationMs > 0, modifier = Modifier.fillMaxWidth())
+        }, enabled = state.durationMs > 0, modifier = Modifier.fillMaxWidth().height(24.dp),
+            track = { sliderState ->
+                SliderDefaults.Track(sliderState = sliderState, modifier = Modifier.height(2.dp), thumbTrackGapSize = 0.dp)
+            })
         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
             Text(formatTime(if (dragging) sliderPosition.toInt() else state.positionMs), style = MaterialTheme.typography.labelSmall, color = Muted)
             Spacer(Modifier.weight(1f))
