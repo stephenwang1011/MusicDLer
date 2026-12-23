@@ -11,7 +11,9 @@ A music search and download tool with independent Windows desktop and native And
 - NetEase supports Hi-Res, enhanced audio (`jyeffect`), and master quality (`jymaster`). Downloaded audio is checked for its actual encoding parameters and duration.
 - Encrypted formats that the application cannot decrypt are excluded from quality options.
 - Keep searching while downloads run, with up to 10 tracks processed concurrently.
+- Preview search results at the currently selected quality. The play button becomes a stop control while playing.
 - Save tracks as `Song Title-Artist Name`, with available title, artist, album, year, embedded lyrics, and cover artwork tags. Lyrics are also saved as `.lrc` files.
+- When a source provides Chinese translations, English lyrics are saved as two lines with the same timestamps.
 
 ## Project Structure
 

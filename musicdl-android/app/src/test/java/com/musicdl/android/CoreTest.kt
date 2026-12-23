@@ -137,4 +137,13 @@ class CoreTest {
         val encrypted = byteArrayOf(0xab.toByte(), 0xcd.toByte(), 1, seed.toByte()) + ByteArray(plain.size) { i -> (plain[i] - seed + key[i % key.size]).toByte() }
         assertEquals("https://example.org/a.flac", Protocols.migu(encrypted).getJSONObject("data").getString("url"))
     }
+    @Test fun translatedLrcUsesTheOriginalTimestampAndAvoidsDuplicates() {
+        val original = "[00:01.00]I love you\n[00:02.50]Stay with me"
+        val translated = "[00:01.00]我爱你\n[00:02.50]和我在一起"
+        assertEquals(
+            "[00:01.00]I love you\n[00:01.00]我爱你\n[00:02.50]Stay with me\n[00:02.50]和我在一起",
+            mergeTranslatedLrc(original, translated)
+        )
+        assertEquals(original, mergeTranslatedLrc(original, original))
+    }
 }

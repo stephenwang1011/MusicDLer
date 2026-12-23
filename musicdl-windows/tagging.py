@@ -11,11 +11,81 @@ from urllib.parse import urlsplit, urlunsplit
 
 TAG_LABELS = {"title": "标题", "artist": "艺术家", "album": "专辑", "year": "年份", "lyrics": "内嵌歌词", "cover": "专辑图片"}
 TAG_TIMEOUT = (3, 6)
+_LRC_TIMESTAMP = re.compile(r"\[(\d{1,3}):(\d{2})(?:\.(\d{1,3}))?\]")
 
 
 def _text(value):
     value = str(value).strip() if value is not None else ""
     return "" if value.lower() in {"", "null", "none"} else value
+
+
+def _lrc_time_key(match):
+    fraction = (match.group(3) or "").ljust(3, "0")[:3]
+    return int(match.group(1)) * 60000 + int(match.group(2)) * 1000 + int(fraction or 0)
+
+
+def _merge_lrc_translation(original, translated):
+    """Place source-provided translations on a second LRC line at each timestamp."""
+    original, translated = _text(original).rstrip(), _text(translated).strip()
+    if not original:
+        return translated
+    if not translated:
+        return original
+
+    translated_by_time = {}
+    for line in translated.splitlines():
+        matches = list(_LRC_TIMESTAMP.finditer(line))
+        if not matches:
+            continue
+        text = line[matches[-1].end():].strip()
+        if not text:
+            continue
+        for match in matches:
+            values = translated_by_time.setdefault(_lrc_time_key(match), [])
+            if not any(value[1] == text for value in values):
+                values.append((match.group(0), text))
+    if not translated_by_time:
+        return original
+
+    existing_by_time = {}
+    for line in original.splitlines():
+        matches = list(_LRC_TIMESTAMP.finditer(line))
+        if not matches:
+            continue
+        text = line[matches[-1].end():].strip()
+        for match in matches:
+            existing_by_time.setdefault(_lrc_time_key(match), set()).add(text)
+
+    matched_times, emitted, output = set(), set(), []
+    for line in original.splitlines():
+        output.append(line)
+        for match in _LRC_TIMESTAMP.finditer(line):
+            key = _lrc_time_key(match)
+            matched_times.add(key)
+            for timestamp, text in translated_by_time.get(key, []):
+                if text not in existing_by_time.get(key, set()) and (key, text) not in emitted:
+                    output.append(timestamp + text)
+                    emitted.add((key, text))
+    for line in translated.splitlines():
+        matches = list(_LRC_TIMESTAMP.finditer(line))
+        if matches and all(_lrc_time_key(match) not in matched_times for match in matches):
+            output.append(line)
+    return "\n".join(output).rstrip()
+
+
+def _decode_lyric(value):
+    value = _text(value)
+    if not value:
+        return ""
+    try:
+        return base64.b64decode(value).decode("utf-8").strip()
+    except (ValueError, UnicodeDecodeError):
+        return ""
+
+
+def _combine_lyrics(existing, source_original, source_translation=""):
+    source = _merge_lrc_translation(source_original, source_translation)
+    return _merge_lrc_translation(existing, source) if existing else source
 
 
 def _year(value):
@@ -61,13 +131,17 @@ def _source_metadata(song, session, existing=None):
                     metadata["cover"] = metadata["cover"] or _text(release.get("picUrl"))
             except Exception:
                 pass
-        if not metadata["lyrics"]:
-            try:
-                with session.get("https://music.163.com/api/song/lyric", params={"id": raw["id"], "lv": -1, "kv": -1, "tv": -1}, timeout=TAG_TIMEOUT) as response:
-                    response.raise_for_status()
-                    metadata["lyrics"] = _text(response.json().get("lrc", {}).get("lyric"))
-            except Exception:
-                pass
+        try:
+            with session.get("https://music.163.com/api/song/lyric", params={"id": raw["id"], "lv": -1, "kv": -1, "tv": -1}, timeout=TAG_TIMEOUT) as response:
+                response.raise_for_status()
+                payload = response.json()
+            metadata["lyrics"] = _combine_lyrics(
+                metadata["lyrics"],
+                _text((payload.get("lrc") or {}).get("lyric")),
+                _text((payload.get("tlyric") or {}).get("lyric")),
+            )
+        except Exception:
+            pass
     elif song.source == "QQMusicClient":
         if not metadata["year"]:
             try:
@@ -78,14 +152,18 @@ def _source_metadata(song, session, existing=None):
                 metadata["year"] = _year(detail.get("time_public") or (detail.get("album") or {}).get("time_public"))
             except Exception:
                 pass
-        if not metadata["lyrics"]:
-            try:
-                with session.get("https://c.y.qq.com/lyric/fcgi-bin/fcg_query_lyric_new.fcg", params={"songmid": song.identifier, "g_tk": "5381", "loginUin": "0", "hostUin": "0", "format": "json", "inCharset": "utf8", "outCharset": "utf-8", "platform": "yqq"}, timeout=TAG_TIMEOUT) as response:
-                    response.raise_for_status()
-                    metadata["lyrics"] = base64.b64decode(response.json().get("lyric") or "").decode("utf-8").strip()
-            except Exception:
-                pass
-    elif song.source == "KuwoMusicClient" and (not metadata["lyrics"] or not metadata["year"] or not metadata["cover"]):
+        try:
+            with session.get("https://c.y.qq.com/lyric/fcgi-bin/fcg_query_lyric_new.fcg", params={"songmid": song.identifier, "g_tk": "5381", "loginUin": "0", "hostUin": "0", "format": "json", "inCharset": "utf8", "outCharset": "utf-8", "platform": "yqq"}, timeout=TAG_TIMEOUT) as response:
+                response.raise_for_status()
+                payload = response.json()
+            metadata["lyrics"] = _combine_lyrics(
+                metadata["lyrics"],
+                _decode_lyric(payload.get("lyric")),
+                _decode_lyric(payload.get("trans") or payload.get("translation")),
+            )
+        except Exception:
+            pass
+    elif song.source == "KuwoMusicClient":
         try:
             with session.get("https://m.kuwo.cn/newh5/singles/songinfoandlrc", params={"musicId": song.identifier}, timeout=TAG_TIMEOUT) as response:
                 response.raise_for_status()
@@ -93,13 +171,16 @@ def _source_metadata(song, session, existing=None):
             info = detail.get("songinfo") or {}
             metadata["year"] = metadata["year"] or _year(info.get("releaseDate") or info.get("pubTime"))
             metadata["cover"] = info.get("pic") or metadata["cover"]
-            if not metadata["lyrics"]:
-                lines = []
-                for line in detail.get("lrclist") or []:
-                    if line.get("lineLyric") is not None:
-                        centiseconds = round(float(line["time"]) * 100)
-                        lines.append(f"[{centiseconds // 6000:02}:{centiseconds // 100 % 60:02}.{centiseconds % 100:02}]" + html.unescape(str(line["lineLyric"])))
-                metadata["lyrics"] = "\n".join(lines)
+            lines, translations = [], []
+            for line in detail.get("lrclist") or []:
+                if line.get("lineLyric") is not None or any(line.get(key) for key in ("translateLyric", "translate", "transLyric", "translation", "lineTranslate")):
+                    centiseconds = round(float(line["time"]) * 100)
+                    timestamp = f"[{centiseconds // 6000:02}:{centiseconds // 100 % 60:02}.{centiseconds % 100:02}]"
+                    lines.append(timestamp + html.unescape(str(line.get("lineLyric") or "")))
+                    translation = next((line.get(key) for key in ("translateLyric", "translate", "transLyric", "translation", "lineTranslate") if line.get(key)), "")
+                    if translation:
+                        translations.append(timestamp + html.unescape(str(translation)))
+            metadata["lyrics"] = _combine_lyrics(metadata["lyrics"], "\n".join(lines), "\n".join(translations))
         except Exception:
             pass
         album_id = raw.get("ALBUMID") or raw.get("albumid")

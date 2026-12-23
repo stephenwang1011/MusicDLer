@@ -4,6 +4,8 @@ import android.Manifest
 import android.app.Application
 import android.content.ClipData
 import android.content.Intent
+import android.media.AudioManager
+import android.media.MediaPlayer
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
@@ -64,16 +66,22 @@ class MusicViewModel(app: Application) : AndroidViewModel(app) {
     val tree = MutableStateFlow(prefs.getString("tree", "").orEmpty())
     val treeName = MutableStateFlow(prefs.getString("treeName", "下载/MusicDL").orEmpty())
     val dialog = MutableStateFlow("")
+    val previewKey = MutableStateFlow<String?>(null)
+    val previewLoading = MutableStateFlow<String?>(null)
     private var search: Job? = null
+    private var previewJob: Job? = null
+    private var previewPlayer: MediaPlayer? = null
+    private var previewToken: String? = null
     private val pages = mutableMapOf<Int, SearchPage>()
     private var query = ""
     private var revision = 0
     fun keyword(value: String) { ui.update { it.copy(keyword = value) } }
     fun source(source: Source) {
+        stopPreview()
         search?.cancel(); revision++; pages.clear(); query = ""
         ui.update { SearchUi(keyword = it.keyword, source = source) }
     }
-    fun quality(quality: Quality) { ui.update { it.copy(quality = quality) } }
+    fun quality(quality: Quality) { stopPreview(); ui.update { it.copy(quality = quality) } }
     fun select(key: String) { ui.update { it.copy(selected = if (key in it.selected) it.selected - key else it.selected + key) } }
     fun all() { ui.update { it.copy(selected = if (it.selected.size == it.result.songs.size) emptySet() else it.result.songs.map { s -> s.key }.toSet()) } }
     fun cancelSearch() { revision++; search?.cancel(); ui.update { it.copy(busy = false, error = "搜索已停止") } }
@@ -81,6 +89,7 @@ class MusicViewModel(app: Application) : AndroidViewModel(app) {
         val snapshot = ui.value
         val text = if (page == 1) snapshot.keyword.trim() else query
         if (text.isEmpty() || page !in 1..5) return
+        stopPreview()
         search?.cancel()
         val ticket = ++revision
         if (page == 1) { query = text; pages.clear() }
@@ -106,10 +115,78 @@ class MusicViewModel(app: Application) : AndroidViewModel(app) {
             ui.update { it.copy(selected = emptySet()) }
         } catch (e: Exception) { dialog.value = e.message.orEmpty() }
     }
+    fun togglePreview(song: Song) {
+        if (previewToken == song.key && previewKey.value == song.key) {
+            stopPreview()
+            return
+        }
+        stopPreview()
+        val token = song.key
+        val quality = ui.value.quality
+        previewToken = token
+        previewLoading.value = token
+        previewJob = viewModelScope.launch {
+            try {
+                val link = application.providers.resolve(song, quality)
+                if (previewToken != token) return@launch
+                val player = MediaPlayer()
+                previewPlayer = player
+                player.setAudioStreamType(AudioManager.STREAM_MUSIC)
+                val referer = when (song.source) {
+                    Source.QQ -> "https://y.qq.com/"
+                    Source.KUWO -> "https://www.kuwo.cn/"
+                    Source.QIANQIAN -> "https://music.91q.com/player"
+                    else -> "https://music.163.com/"
+                }
+                player.setDataSource(getApplication(), Uri.parse(link.url), hashMapOf(
+                    "User-Agent" to "Mozilla/5.0 MusicDL/1.0 Android",
+                    "Referer" to referer
+                ))
+                player.setOnPreparedListener {
+                    if (previewToken != token) player.release()
+                    else {
+                        previewLoading.value = null
+                        previewKey.value = token
+                        player.start()
+                    }
+                }
+                player.setOnCompletionListener { if (previewToken == token) stopPreview() }
+                player.setOnErrorListener { _, _, _ ->
+                    if (previewToken == token) {
+                        stopPreview()
+                        dialog.value = "播放失败，当前音质可能暂不可用"
+                    }
+                    true
+                }
+                player.prepareAsync()
+            } catch (_: CancellationException) {
+                if (previewToken == token) stopPreview()
+            } catch (e: Exception) {
+                if (previewToken == token) {
+                    stopPreview()
+                    dialog.value = e.message.orEmpty().ifBlank { "无法获取播放地址" }.take(180)
+                }
+            }
+        }
+    }
+    fun stopPreview() {
+        previewToken = null
+        previewJob?.cancel()
+        previewJob = null
+        previewPlayer?.runCatching { stop() }
+        previewPlayer?.release()
+        previewPlayer = null
+        previewKey.value = null
+        previewLoading.value = null
+    }
     fun retry(task: DownloadTask) { try { downloads.retry(task.id) } catch (e: Exception) { dialog.value = e.message.orEmpty() } }
     fun setTree(uri: Uri?, name: String = "下载/MusicDL") {
         tree.value = uri?.toString().orEmpty(); treeName.value = name
         prefs.edit().putString("tree", tree.value).putString("treeName", name).apply()
+    }
+    override fun onCleared() {
+        stopPreview()
+        super.onCleared()
     }
 }
 
@@ -127,6 +204,8 @@ class MainActivity : ComponentActivity() {
     val tasks by model.downloads.tasks.collectAsStateWithLifecycle()
     val treeName by model.treeName.collectAsStateWithLifecycle()
     val dialog by model.dialog.collectAsStateWithLifecycle()
+    val previewKey by model.previewKey.collectAsStateWithLifecycle()
+    val previewLoading by model.previewLoading.collectAsStateWithLifecycle()
     val active = tasks.count { it.state.active }
     var tab by rememberSaveable { mutableIntStateOf(0) }
     val context = LocalContext.current
@@ -166,7 +245,7 @@ class MainActivity : ComponentActivity() {
         }) { insets ->
         Box(Modifier.padding(insets).imePadding().fillMaxSize()) {
             when (tab) {
-                0 -> SearchScreen(ui, model, download)
+                0 -> SearchScreen(ui, model, download, previewKey, previewLoading)
                 1 -> TaskScreen(tasks, model)
                 else -> SettingsScreen(treeName, { picker.launch(null) }, { model.setTree(null) })
             }
@@ -198,7 +277,7 @@ class MainActivity : ComponentActivity() {
     }
 }
 
-@Composable private fun SearchScreen(ui: SearchUi, model: MusicViewModel, download: () -> Unit) {
+@Composable private fun SearchScreen(ui: SearchUi, model: MusicViewModel, download: () -> Unit, previewKey: String?, previewLoading: String?) {
     val keyboard = LocalSoftwareKeyboardController.current
     Column(Modifier.fillMaxSize()) {
         Column(Modifier.padding(horizontal = 16.dp).padding(bottom = 16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
@@ -243,6 +322,15 @@ class MainActivity : ComponentActivity() {
                         Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                             Text(song.title, style = MaterialTheme.typography.bodyLarge, fontWeight = FontWeight.Medium, maxLines = 2, overflow = TextOverflow.Ellipsis)
                             Text(listOf(song.artist, song.album).filter { it.isNotBlank() }.joinToString(" · "), style = MaterialTheme.typography.bodySmall, color = Muted, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                        }
+                        if (previewLoading == song.key) {
+                            CircularProgressIndicator(Modifier.size(22.dp), strokeWidth = 2.dp)
+                        } else {
+                            IconButton(onClick = { model.togglePreview(song) }) {
+                                Icon(if (previewKey == song.key) Icons.Default.Close else Icons.Default.PlayArrow,
+                                    if (previewKey == song.key) "停止播放" else "播放歌曲",
+                                    tint = MaterialTheme.colorScheme.primary)
+                            }
                         }
                     }
                     HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(.6f), modifier = Modifier.padding(start = 48.dp, end = 14.dp))

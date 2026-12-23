@@ -137,7 +137,7 @@ class Downloads(private val context: Context, private val providers: Providers,
             currentCoroutineContext().ensureActive()
             val outcome = (if (link.quality == task.requested) "" else "已自动降级：${task.requested.label} → ${link.quality.label} · ") + AudioFiles.description(details, link.quality)
             update(task.id, TaskState.TAGGING, "$outcome · 补全音乐标签", persist = true, actual = link.quality)
-            val lyric = link.lyric.ifBlank { providers.lyric(task.song) }
+            val lyric = providers.lyric(task.song, link.lyric)
             val coverUrl = link.cover.ifBlank { task.song.cover }
             val cover = if (coverUrl.startsWith("http")) try { providers.net.bytes(providers.net.request(coverUrl).build(), 6 * 1024 * 1024) }
                 catch (e: CancellationException) { throw e } catch (_: Exception) { null } else null

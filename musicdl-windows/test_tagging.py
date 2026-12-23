@@ -8,7 +8,7 @@ from unittest.mock import patch
 from mutagen import File
 from PIL import Image
 
-from tagging import TAG_LABELS, _embed, _year, write_music_tags
+from tagging import TAG_LABELS, _embed, _merge_lrc_translation, _year, write_music_tags
 
 
 def audio_fixture(path, bitrate=128000):
@@ -78,6 +78,15 @@ class MusicTags(unittest.TestCase):
         self.assertEqual(_year("2024-01-01"), "2024")
         self.assertEqual(_year(0), "")
         self.assertEqual(_year("NULL"), "")
+
+    def test_translated_lrc_uses_original_timestamps_without_duplicates(self):
+        original = "[00:01.00]I love you\n[00:02.50]Stay with me"
+        translated = "[00:01.00]我爱你\n[00:02.50]和我在一起"
+        self.assertEqual(
+            "[00:01.00]I love you\n[00:01.00]我爱你\n[00:02.50]Stay with me\n[00:02.50]和我在一起",
+            _merge_lrc_translation(original, translated),
+        )
+        self.assertEqual(original, _merge_lrc_translation(original, original))
 
     def test_failed_tag_edit_preserves_original_audio(self):
         from musicdl.modules import SongInfo

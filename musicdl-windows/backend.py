@@ -69,6 +69,8 @@ def run_job(request, events):
                     _search(request, events)
                 elif request["kind"] == "download":
                     _download(request, events)
+                elif request["kind"] == "preview":
+                    _preview(request, events)
                 else:
                     raise ValueError("未知任务")
     except Exception as exc:
@@ -413,6 +415,55 @@ def _download_candidate(client, song, level, output, stage, events, progress):
     if level:
         song.raw_data["audio_details"] = _verify_audio_quality(actual, level, song.duration_s)
     return song, actual, target
+
+
+class _PreviewEvents:
+    def put(self, event):
+        pass
+
+
+def _convert_preview_audio(path):
+    if Path(path).suffix.lower() in {".wav", ".mp3"}:
+        return Path(path)
+    try:
+        import av
+    except ImportError:
+        return Path(path)
+    source = Path(path)
+    target = source.with_suffix(".wav")
+    with av.open(str(source)) as container:
+        stream = next(item for item in container.streams if item.type == "audio")
+        with av.open(str(target), "w", format="wav") as output:
+            output_stream = output.add_stream("pcm_s16le", rate=stream.rate or 44100)
+            output_stream.layout = getattr(stream.layout, "name", None) or "stereo"
+            for frame in container.decode(stream):
+                for packet in output_stream.encode(frame):
+                    output.mux(packet)
+            for packet in output_stream.encode():
+                output.mux(packet)
+    source.unlink(missing_ok=True)
+    return target
+
+
+def _preview(request, events):
+    """Resolve and fetch one selected-quality track for local playback."""
+    row = request["song"]
+    level = request["quality"]
+    preview_dir = Path(request["preview_dir"]).resolve()
+    preview_dir.mkdir(parents=True, exist_ok=True)
+    try:
+        client = _client([row["source"]], cache_dir=request.get("cache_dir", "data/cache"), logger=EngineLogger())
+        engine = client.music_clients[row["source"]]
+        song = _resolve_song(engine, row, level)
+        _, actual, _ = _download_candidate(
+            client, song, level, preview_dir, preview_dir, _PreviewEvents(),
+            {"index": 0, "position": 1, "total": 1},
+        )
+        actual = _convert_preview_audio(actual)
+        events.put({"type": "preview_ready", "index": request.get("index"), "path": str(actual), "key": f"{row['source']}:{row['identifier']}", "quality": level})
+    except Exception:
+        shutil.rmtree(preview_dir, ignore_errors=True)
+        raise
 
 
 def _download(request, events):

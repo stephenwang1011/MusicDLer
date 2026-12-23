@@ -1,6 +1,6 @@
 from pathlib import Path
 import sys
-from PyInstaller.utils.hooks import collect_data_files, collect_submodules, copy_metadata
+from PyInstaller.utils.hooks import collect_data_files, collect_dynamic_libs, collect_submodules, copy_metadata
 
 root = Path(SPECPATH)
 datas = [(str(root / 'assets' / 'musicdl.ico'), 'assets')]
@@ -16,13 +16,24 @@ for distribution in ['musicdl', 'pywidevine']:
     datas += copy_metadata(distribution)
 binaries = []
 hiddenimports += ['Crypto', 'Cryptodome', 'orjson', 'brotli']
+try:
+    import av
+    hiddenimports += collect_submodules('av')
+    datas += collect_data_files('av')
+    binaries += collect_dynamic_libs('av')
+    av_root = Path(av.__file__).resolve().parent
+    av_libs = av_root.parent / 'av.libs'
+    if av_libs.is_dir():
+        binaries += [(str(path), '.') for path in av_libs.iterdir() if path.is_file()]
+except ImportError:
+    pass
 
 a = Analysis(
     [str(root / 'app.py')], pathex=[str(root)],
     binaries=binaries, datas=datas, hiddenimports=hiddenimports,
     hookspath=[], hooksconfig={}, runtime_hooks=[],
-    # Node.js and PyAV serve upstream YouTube/TIDAL features outside our five sources.
-    excludes=['nodejs_wheel', 'av', 'matplotlib', 'numpy', 'pandas', 'scipy', 'IPython', 'pytest', 'notebook', 'jupyter'],
+    # Node.js serves upstream YouTube/TIDAL features outside our five sources.
+    excludes=['nodejs_wheel', 'matplotlib', 'numpy', 'pandas', 'scipy', 'IPython', 'pytest', 'notebook', 'jupyter'],
     noarchive=False,
 )
 pyz = PYZ(a.pure)

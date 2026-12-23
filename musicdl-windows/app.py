@@ -20,6 +20,7 @@ from backend import MAX_SEARCH_PAGES, SOURCES, QUALITIES, run_job
 from quality_options import available_levels, fallback_levels, quality_choices, quality_label
 from desktop_theme import COLORS, Icons, Tooltip, apply_theme
 from download_tasks import DownloadLimitError, DownloadTasks, MAX_DOWNLOADS, song_key
+from audio_preview import PreviewPlayer
 
 APP_VERSION = "1.5.0"
 PAGE_SIZE = 10
@@ -54,6 +55,12 @@ class MusicDLApp:
         self.current_page, self.result_total, self.result_limited, self.search_query = 1, None, False, None
         self.process = self.events = self.job_dir = None
         self.job_kind, self.job_started, self.job_finished = "", 0, False
+        self.preview_player = PreviewPlayer()
+        self.preview_process_key = None
+        self.preview_key = None
+        self.preview_loading = None
+        self.preview_path = None
+        self.preview_dir = None
         self.download_completed, self.download_total = 0, 0
         self.download_succeeded, self.download_failed = 0, 0
         self.downloads = DownloadTasks(self.data / "jobs")
@@ -158,12 +165,12 @@ class MusicDLApp:
         table_frame.grid(row=3, column=0, sticky="nsew")
         table_frame.rowconfigure(0, weight=1)
         table_frame.columnconfigure(0, weight=1)
-        columns = ("checked", "name", "singer", "album")
-        self.table = ttk.Treeview(table_frame, columns=columns, displaycolumns=("name", "singer", "album"), show="tree headings", selectmode="extended")
+        columns = ("checked", "play", "name", "singer", "album")
+        self.table = ttk.Treeview(table_frame, columns=columns, displaycolumns=("play", "name", "singer", "album"), show="tree headings", selectmode="extended")
         self.table.heading("#0", text="选择", anchor="center")
         self.table.column("#0", width=p(56), minwidth=p(56), stretch=False, anchor="center")
         self.check_icons = {False: self.icons.get("square", size=18), True: self.icons.get("square-check", "accent", size=18)}
-        definitions = [("checked", "选择", p(56), False), ("name", "歌曲", p(440), True), ("singer", "歌手", p(240), True), ("album", "专辑", p(360), True)]
+        definitions = [("checked", "选择", p(56), False), ("play", "播放", p(58), False), ("name", "歌曲", p(410), True), ("singer", "歌手", p(240), True), ("album", "专辑", p(360), True)]
         for name, label, width, stretch in definitions:
             self.table.heading(name, text=label, anchor="center" if not stretch else "w")
             self.table.column(name, width=width, minwidth=p(64) if not stretch else p(100), stretch=stretch, anchor="center" if not stretch else "w")
@@ -306,6 +313,7 @@ class MusicDLApp:
         self.quality_combo.configure(values=list(self.quality_options), state="readonly" if self.quality_options else "disabled")
 
     def source_changed(self, event=None):
+        self.stop_preview()
         self._reset_results()
         self.quality_options = {quality_label("lossless"): "lossless"}
         self.quality.set(quality_label("lossless"))
@@ -328,7 +336,7 @@ class MusicDLApp:
         self.table.delete(*self.table.get_children())
         for index in self.pages.get(self.current_page, []):
             song = self.rows[index]
-            self.table.insert("", "end", iid=str(index), image=self.check_icons[index in self.checked], values=("☑" if index in self.checked else "☐", song.get("song_name", ""), song.get("singers", ""), song.get("album", "")), tags=self._row_tags(index))
+            self.table.insert("", "end", iid=str(index), image=self.check_icons[index in self.checked], values=("☑" if index in self.checked else "☐", self._play_label(index), song.get("song_name", ""), song.get("singers", ""), song.get("album", "")), tags=self._row_tags(index))
         self.table.yview_moveto(0)
         self._update_empty_state("暂无匹配歌曲")
         self.refresh_selection()
@@ -384,9 +392,21 @@ class MusicDLApp:
             self.table.set(str(index), "checked", "☑" if checked else "☐")
             self.table.item(str(index), image=self.check_icons[checked], tags=self._row_tags(index))
 
+    def _play_label(self, index):
+        return "❚❚" if self.preview_key == song_key(self.rows[index]) else "▶"
+
+    def _refresh_play_cells(self):
+        for index in self.pages.get(self.current_page, []):
+            if self.table.exists(str(index)):
+                self.table.set(str(index), "play", self._play_label(index))
+
     def toggle_click(self, event):
         row = self.table.identify_row(event.y)
-        if row and self.table.identify_column(event.x) == "#0":
+        column = self.table.identify_column(event.x)
+        if row and column == "#2":
+            self.toggle_preview(int(row))
+            return "break"
+        if row and column == "#0":
             index = int(row)
             self.set_checked(index, index not in self.checked)
             self.refresh_selection()
@@ -423,9 +443,52 @@ class MusicDLApp:
         except OSError as exc:
             messagebox.showerror("无法打开目录", str(exc), parent=self.root)
 
+    def toggle_preview(self, index):
+        if index < 0 or index >= len(self.rows) or self.downloads.jobs:
+            return
+        song = self.rows[index]
+        key = song_key(song)
+        if self.preview_key == key or self.preview_loading == key:
+            self.stop_preview()
+            return
+        if self.process:
+            return
+        self.stop_preview()
+        preview_dir = self.data / "previews" / str(time.time_ns())
+        self.preview_loading = key
+        self.preview_dir = preview_dir
+        self._refresh_play_cells()
+        self._start({
+            "kind": "preview", "index": index, "song": song, "quality": self.quality_options.get(self.quality.get(), "lossless"),
+            "preview_dir": str(preview_dir), "cache_dir": str(self.data / "cache"),
+        })
+
+    def _stop_preview_player(self):
+        self.preview_player.stop()
+        preview_dir = self.preview_dir or (self.preview_path.parent if self.preview_path else None)
+        if preview_dir:
+            shutil.rmtree(preview_dir, ignore_errors=True)
+        self.preview_path = None
+        self.preview_dir = None
+        self.preview_key = None
+        self.preview_loading = None
+        self._refresh_play_cells()
+
+    def stop_preview(self):
+        self._stop_preview_player()
+        if self.process and self.job_kind == "preview":
+            self.process.terminate()
+            self.process.join(2)
+            if self.process.is_alive():
+                self.process.kill()
+                self.process.join()
+            self.job_finished = True
+            self._cleanup()
+
     def search(self):
         if self.process:
             return
+        self.stop_preview()
         keyword = self.keyword.get().strip()
         if not keyword:
             self.keyword_entry.focus_set()
@@ -438,6 +501,7 @@ class MusicDLApp:
 
     def download(self):
         from tkinter import messagebox
+        self.stop_preview()
         if not self.checked or not self.quality_options:
             return
         items = self.downloads.pending([{"index": index, "song": self.rows[index]} for index in sorted(self.checked)])
@@ -515,6 +579,9 @@ class MusicDLApp:
         if request["kind"] == "download":
             self._start_downloads(request)
             return
+        if request["kind"] == "preview":
+            self._start_preview(request)
+            return
         try:
             self._save_settings()
             context = mp.get_context("spawn")
@@ -534,6 +601,22 @@ class MusicDLApp:
         self.stop_button.configure(state="normal")
         self._update_empty_state("正在搜索...")
         self._begin_phase("正在搜索歌曲")
+
+    def _start_preview(self, request):
+        from tkinter import messagebox
+        try:
+            context = mp.get_context("spawn")
+            self.events = context.Queue()
+            self.process = context.Process(target=run_job, args=(request, self.events), daemon=True)
+            self.job_kind, self.job_started, self.job_finished = "preview", time.monotonic(), False
+            self.preview_process_key = song_key(request["song"])
+            self.process.start()
+            self._begin_phase("正在准备试听", request["song"].get("song_name", ""))
+        except Exception as exc:
+            self._cleanup()
+            self.preview_loading = None
+            self._refresh_play_cells()
+            messagebox.showerror("无法播放歌曲", str(exc), parent=self.root)
 
     def _begin_phase(self, label, detail=""):
         self.active_phase = {"label": label, "detail": detail, "started": time.monotonic()}
@@ -561,7 +644,24 @@ class MusicDLApp:
         kind = event["type"]
         index = self._task_row(task) if task else event.get("index")
         row = task.song if task else self.rows[index] if index is not None else None
-        if kind == "search_done":
+        if kind == "preview_ready":
+            self._finish_phase()
+            self.preview_loading = None
+            self.preview_path = Path(event["path"])
+            self.preview_dir = self.preview_path.parent
+            try:
+                self.preview_player.play(self.preview_path)
+                self.preview_key = self.preview_process_key
+                self._set_status(f"正在播放：{self.rows[index].get('song_name', '')}" if index is not None else "正在播放", "success")
+                self.log(f"开始试听：{self.preview_path.name} · {quality_label(event['quality'], self.rows[index]['source']) if index is not None else event.get('quality', '')}")
+            except Exception as exc:
+                self._stop_preview_player()
+                self._set_status("播放失败", "error")
+                self.log(f"试听失败：{exc}")
+                self.toggle_log(True)
+            self.job_finished = True
+            self._refresh_play_cells()
+        elif kind == "search_done":
             self._finish_phase()
             page, songs = event.get("page", 1), event["songs"][:PAGE_SIZE]
             if not songs and page > 1:
@@ -664,6 +764,14 @@ class MusicDLApp:
             if task:
                 self._event({"type": "item_done", "ok": False, "message": event["message"]}, task)
                 return
+            if self.job_kind == "preview":
+                self._stop_preview_player()
+                self._finish_phase()
+                self._set_status("播放失败", "error")
+                self.log(f"试听失败：{event['message']}")
+                self.toggle_log(True)
+                self.job_finished = True
+                return
             self._finish_phase()
             self._set_status("任务失败", "error")
             self.log(event["message"])
@@ -729,6 +837,7 @@ class MusicDLApp:
         self._refresh_download_progress()
 
     def stop(self):
+        self._stop_preview_player()
         had_downloads = bool(self.downloads.jobs)
         if had_downloads:
             self.downloads.stop_all()
@@ -788,7 +897,7 @@ def smoke_test():
     assert PAGE_SIZE == 10
     assert not hasattr(app, "count_spin")
     assert app.quality_options[app.quality.get()] == "lossless"
-    assert tuple(app.table["columns"]) == ("checked", "name", "singer", "album")
+    assert tuple(app.table["columns"]) == ("checked", "play", "name", "singer", "album")
     for page in (1, 2):
         rows = [{"source": "NeteaseMusicClient", "identifier": str(index), "song_name": f"离线测试 {index}"} for index in range((page - 1) * PAGE_SIZE, page * PAGE_SIZE)]
         app._event({"type": "search_done", "songs": rows, "page": page, "total": 20, "has_more": page == 1})

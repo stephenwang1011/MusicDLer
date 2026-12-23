@@ -17,6 +17,61 @@ private fun JSONObject.names(key: String) = array(key).objects().map { it.str("n
 private fun clean(s: String) = s.replace(Regex("</?em[^>]*>"), "").replace("&amp;", "&").replace("&nbsp;", " ").replace("&quot;", "\"")
 fun md5(s: String) = MessageDigest.getInstance("MD5").digest(s.toByteArray()).joinToString("") { "%02x".format(it) }
 
+private val lrcTimestamp = Regex("""\[(\d{1,3}):(\d{2})(?:\.(\d{1,3}))?\]""")
+
+private fun lrcTimeKey(match: MatchResult): Int {
+    val fraction = match.groupValues[3].padEnd(3, '0').take(3).toIntOrNull() ?: 0
+    return match.groupValues[1].toInt() * 60_000 + match.groupValues[2].toInt() * 1_000 + fraction
+}
+
+/** Adds source-provided translations as a second LRC line at the same timestamp. */
+fun mergeTranslatedLrc(original: String, translated: String): String {
+    val base = original.trimEnd()
+    val translation = translated.trim()
+    if (base.isBlank()) return translation
+    if (translation.isBlank()) return base
+
+    val translatedByTime = linkedMapOf<Int, MutableList<Pair<String, String>>>()
+    translation.lines().forEach { line ->
+        val matches = lrcTimestamp.findAll(line).toList()
+        if (matches.isEmpty()) return@forEach
+        val text = line.substring(matches.last().range.last + 1).trim()
+        if (text.isBlank()) return@forEach
+        matches.forEach { match ->
+            val values = translatedByTime.getOrPut(lrcTimeKey(match)) { mutableListOf() }
+            if (values.none { it.second == text }) values.add(match.value to text)
+        }
+    }
+    if (translatedByTime.isEmpty()) return base
+
+    val existingByTime = mutableMapOf<Int, MutableSet<String>>()
+    base.lines().forEach { line ->
+        val matches = lrcTimestamp.findAll(line).toList()
+        if (matches.isEmpty()) return@forEach
+        val text = line.substring(matches.last().range.last + 1).trim()
+        matches.forEach { match -> existingByTime.getOrPut(lrcTimeKey(match)) { mutableSetOf() }.add(text) }
+    }
+
+    val matchedTimes = mutableSetOf<Int>()
+    val emitted = mutableSetOf<Pair<Int, String>>()
+    val output = mutableListOf<String>()
+    base.lines().forEach { line ->
+        output.add(line)
+        lrcTimestamp.findAll(line).forEach { match ->
+            val key = lrcTimeKey(match)
+            matchedTimes.add(key)
+            translatedByTime[key].orEmpty().forEach { (timestamp, text) ->
+                if (text !in existingByTime[key].orEmpty() && emitted.add(key to text)) output.add(timestamp + text)
+            }
+        }
+    }
+    translation.lines().forEach { line ->
+        val matches = lrcTimestamp.findAll(line).toList()
+        if (matches.isNotEmpty() && matches.none { lrcTimeKey(it) in matchedTimes }) output.add(line)
+    }
+    return output.joinToString("\n").trimEnd()
+}
+
 object Protocols {
     fun eapi(path: String, payload: String): String {
         val digest = md5("nobody${path}use${payload}md5forencrypt")
@@ -217,26 +272,40 @@ open class Providers(val net: Network = Network()) {
         error(errors.distinct().joinToString("；").take(180))
     }
 
-    open suspend fun lyric(song: Song): String = try {
-        when (song.source) {
-            Source.NETEASE -> net.form("https://interface3.music.163.com/api/song/lyric", mapOf("id" to song.id, "cp" to "false", "lv" to "0", "tv" to "0", "rv" to "0", "kv" to "0")) .optJSONObject("lrc")?.str("lyric").orEmpty()
+    open suspend fun lyric(song: Song, fallback: String = ""): String = try {
+        val sourceLyrics = when (song.source) {
+            Source.NETEASE -> {
+                val data = net.form("https://interface3.music.163.com/api/song/lyric", mapOf("id" to song.id, "cp" to "false", "lv" to "0", "tv" to "0", "rv" to "0", "kv" to "0"))
+                val original = data.optJSONObject("lrc")?.str("lyric").orEmpty()
+                val translated = data.optJSONObject("tlyric")?.str("lyric").orEmpty()
+                mergeTranslatedLrc(original, translated)
+            }
             Source.QQ -> {
                 val data = net.get("https://c.y.qq.com/lyric/fcgi-bin/fcg_query_lyric_new.fcg", mapOf("songmid" to song.id, "g_tk" to "5381", "format" to "json", "inCharset" to "utf8", "outCharset" to "utf-8"), "https://y.qq.com/portal/player.html")
-                Base64.getDecoder().decode(data.str("lyric")).toString(Charsets.UTF_8)
+                fun decode(value: String) = value.takeIf { it.isNotBlank() }?.let { Base64.getDecoder().decode(it).toString(Charsets.UTF_8) }.orEmpty()
+                mergeTranslatedLrc(decode(data.str("lyric")), decode(data.str("trans", "translation")))
             }
             Source.KUWO -> {
                 val data = net.get("https://m.kuwo.cn/newh5/singles/songinfoandlrc", mapOf("musicId" to song.id), "https://m.kuwo.cn/").optJSONObject("data")
-                data?.array("lrclist")?.objects()?.joinToString("\n") {
+                val lines = data?.array("lrclist")?.objects().orEmpty()
+                val original = lines.joinToString("\n") {
                     val seconds = it.str("time").toDoubleOrNull() ?: 0.0
                     "[%02d:%05.2f]%s".format(java.util.Locale.ROOT, seconds.toInt() / 60, seconds % 60, it.str("lineLyric"))
-                }.orEmpty()
+                }
+                val translated = lines.joinToString("\n") {
+                    val seconds = it.str("time").toDoubleOrNull() ?: 0.0
+                    "[%02d:%05.2f]%s".format(java.util.Locale.ROOT, seconds.toInt() / 60, seconds % 60,
+                        it.str("translateLyric", "translate", "transLyric", "translation", "lineTranslate"))
+                }
+                mergeTranslatedLrc(original, translated)
             }
             else -> {
                 val raw = JSONObject(song.raw); val url = raw.str("lyricUrl", "lyric")
                 if (url.startsWith("http")) net.text(net.request(url).build()) else ""
             }
         }
-    } catch (e: CancellationException) { throw e } catch (_: Exception) { "" }
+        if (sourceLyrics.isBlank()) fallback else if (fallback.isBlank()) sourceLyrics else mergeTranslatedLrc(fallback, sourceLyrics)
+    } catch (e: CancellationException) { throw e } catch (_: Exception) { fallback }
 }
 
 fun userError(error: Exception): String = when (error) {
