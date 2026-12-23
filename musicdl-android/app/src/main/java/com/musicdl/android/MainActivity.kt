@@ -4,6 +4,8 @@ import android.Manifest
 import android.app.Application
 import android.content.ClipData
 import android.content.Intent
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
 import android.media.AudioManager
 import android.media.MediaPlayer
 import android.net.Uri
@@ -11,11 +13,13 @@ import android.os.Build
 import android.os.Bundle
 import android.provider.DocumentsContract
 import androidx.activity.ComponentActivity
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
@@ -32,7 +36,9 @@ import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.res.painterResource
@@ -46,10 +52,15 @@ import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewModelScope
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.async
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 data class SearchUi(
     val keyword: String = "", val source: Source = Source.NETEASE, val quality: Quality = Quality.LOSSLESS,
@@ -57,6 +68,43 @@ data class SearchUi(
     val selected: Set<String> = emptySet(), val busy: Boolean = false, val searched: Boolean = false,
     val error: String = "", val elapsed: Long = 0
 )
+
+data class PlayerUi(
+    val song: Song? = null,
+    val loading: Boolean = false,
+    val playing: Boolean = false,
+    val lyrics: List<LyricLine> = emptyList(),
+    val cover: Bitmap? = null,
+    val error: String = "",
+    val positionMs: Int = 0,
+    val durationMs: Int = 0
+)
+
+data class LyricLine(val timeMs: Int, val text: String)
+
+private val lyricTimestamp = Regex("""\[(\d{1,3}):(\d{2})(?:\.(\d{1,3}))?]""")
+
+private fun parseLyrics(raw: String): List<LyricLine> {
+    val timed = raw.lines().flatMap { line ->
+        val matches = lyricTimestamp.findAll(line).toList()
+        if (matches.isEmpty()) emptyList()
+        else {
+            val text = line.substring(matches.last().range.last + 1).trim()
+            if (text.isBlank() || text.startsWith("[")) emptyList()
+            else matches.map { match ->
+                val fraction = match.groupValues[3].padEnd(3, '0').take(3).toIntOrNull() ?: 0
+                LyricLine(match.groupValues[1].toInt() * 60_000 + match.groupValues[2].toInt() * 1_000 + fraction, text)
+            }
+        }
+    }.sortedBy { it.timeMs }
+    if (timed.isNotEmpty()) return timed
+    return raw.lines().mapNotNull { it.trim().takeIf(String::isNotBlank) }.map { LyricLine(0, it) }
+}
+
+private fun formatTime(milliseconds: Int): String {
+    val seconds = (milliseconds.coerceAtLeast(0) / 1_000)
+    return "%d:%02d".format(seconds / 60, seconds % 60)
+}
 
 class MusicViewModel(app: Application) : AndroidViewModel(app) {
     private val application = app as MusicApp
@@ -66,22 +114,22 @@ class MusicViewModel(app: Application) : AndroidViewModel(app) {
     val tree = MutableStateFlow(prefs.getString("tree", "").orEmpty())
     val treeName = MutableStateFlow(prefs.getString("treeName", "下载/MusicDL").orEmpty())
     val dialog = MutableStateFlow("")
-    val previewKey = MutableStateFlow<String?>(null)
-    val previewLoading = MutableStateFlow<String?>(null)
+    val player = MutableStateFlow(PlayerUi())
     private var search: Job? = null
-    private var previewJob: Job? = null
-    private var previewPlayer: MediaPlayer? = null
-    private var previewToken: String? = null
+    private var playerJob: Job? = null
+    private var progressJob: Job? = null
+    private var playerMedia: MediaPlayer? = null
+    private var playerToken: String? = null
     private val pages = mutableMapOf<Int, SearchPage>()
     private var query = ""
     private var revision = 0
     fun keyword(value: String) { ui.update { it.copy(keyword = value) } }
     fun source(source: Source) {
-        stopPreview()
+        closePlayer()
         search?.cancel(); revision++; pages.clear(); query = ""
         ui.update { SearchUi(keyword = it.keyword, source = source) }
     }
-    fun quality(quality: Quality) { stopPreview(); ui.update { it.copy(quality = quality) } }
+    fun quality(quality: Quality) { closePlayer(); ui.update { it.copy(quality = quality) } }
     fun select(key: String) { ui.update { it.copy(selected = if (key in it.selected) it.selected - key else it.selected + key) } }
     fun all() { ui.update { it.copy(selected = if (it.selected.size == it.result.songs.size) emptySet() else it.result.songs.map { s -> s.key }.toSet()) } }
     fun cancelSearch() { revision++; search?.cancel(); ui.update { it.copy(busy = false, error = "搜索已停止") } }
@@ -89,7 +137,7 @@ class MusicViewModel(app: Application) : AndroidViewModel(app) {
         val snapshot = ui.value
         val text = if (page == 1) snapshot.keyword.trim() else query
         if (text.isEmpty() || page !in 1..5) return
-        stopPreview()
+        closePlayer()
         search?.cancel()
         val ticket = ++revision
         if (page == 1) { query = text; pages.clear() }
@@ -115,69 +163,140 @@ class MusicViewModel(app: Application) : AndroidViewModel(app) {
             ui.update { it.copy(selected = emptySet()) }
         } catch (e: Exception) { dialog.value = e.message.orEmpty() }
     }
-    fun togglePreview(song: Song) {
-        if (previewToken == song.key && previewKey.value == song.key) {
-            stopPreview()
-            return
-        }
-        stopPreview()
+    fun openPlayer(song: Song) {
+        closePlayer()
         val token = song.key
         val quality = ui.value.quality
-        previewToken = token
-        previewLoading.value = token
-        previewJob = viewModelScope.launch {
+        playerToken = token
+        player.value = PlayerUi(song = song, loading = true)
+        playerJob = viewModelScope.launch {
             try {
                 val link = application.providers.resolve(song, quality)
-                if (previewToken != token) return@launch
-                val player = MediaPlayer()
-                previewPlayer = player
-                player.setAudioStreamType(AudioManager.STREAM_MUSIC)
+                if (playerToken != token) return@launch
+                coroutineScope {
+                    val lyric = async { application.providers.lyric(song, link.lyric) }
+                    val cover = async { loadCover(link.cover.ifBlank { song.cover }) }
+                    val lyricText = lyric.await()
+                    player.update { it.copy(lyrics = parseLyrics(lyricText), cover = cover.await()) }
+                }
+                if (playerToken != token) return@launch
+                val media = MediaPlayer()
+                playerMedia = media
+                media.setAudioStreamType(AudioManager.STREAM_MUSIC)
                 val referer = when (song.source) {
                     Source.QQ -> "https://y.qq.com/"
                     Source.KUWO -> "https://www.kuwo.cn/"
                     Source.QIANQIAN -> "https://music.91q.com/player"
                     else -> "https://music.163.com/"
                 }
-                player.setDataSource(getApplication(), Uri.parse(link.url), hashMapOf(
+                media.setDataSource(getApplication(), Uri.parse(link.url), hashMapOf(
                     "User-Agent" to "Mozilla/5.0 MusicDL/1.0 Android",
                     "Referer" to referer
                 ))
-                player.setOnPreparedListener {
-                    if (previewToken != token) player.release()
+                media.setOnPreparedListener {
+                    if (playerToken != token) media.release()
                     else {
-                        previewLoading.value = null
-                        previewKey.value = token
-                        player.start()
+                        player.update { it.copy(loading = false, playing = true, error = "", positionMs = 0, durationMs = media.duration.coerceAtLeast(0)) }
+                        media.start()
+                        startProgress(token)
                     }
                 }
-                player.setOnCompletionListener { if (previewToken == token) stopPreview() }
-                player.setOnErrorListener { _, _, _ ->
-                    if (previewToken == token) {
-                        stopPreview()
-                        dialog.value = "播放失败，当前音质可能暂不可用"
+                media.setOnCompletionListener {
+                    if (playerToken == token) player.update { it.copy(loading = false, playing = false, positionMs = it.durationMs) }
+                }
+                media.setOnErrorListener { _, _, _ ->
+                    if (playerToken == token) {
+                        releaseMedia()
+                        player.update { it.copy(loading = false, playing = false, error = "播放失败，当前音质可能暂不可用") }
                     }
                     true
                 }
-                player.prepareAsync()
+                media.prepareAsync()
             } catch (_: CancellationException) {
-                if (previewToken == token) stopPreview()
+                if (playerToken == token) closePlayer()
             } catch (e: Exception) {
-                if (previewToken == token) {
-                    stopPreview()
-                    dialog.value = e.message.orEmpty().ifBlank { "无法获取播放地址" }.take(180)
+                if (playerToken == token) {
+                    releaseMedia()
+                    player.update {
+                        it.copy(loading = false, playing = false, error = e.message.orEmpty().ifBlank { "无法获取播放地址" }.take(180))
+                    }
                 }
             }
         }
     }
-    fun stopPreview() {
-        previewToken = null
-        previewJob?.cancel()
-        previewJob = null
-        previewPlayer?.runCatching { stop() }
-        previewPlayer?.release()
-        previewPlayer = null
-        previewKey.value = null
-        previewLoading.value = null
+    private suspend fun loadCover(url: String): Bitmap? {
+        if (!url.startsWith("http://") && !url.startsWith("https://")) return null
+        return try {
+            val bytes = application.providers.net.bytes(application.providers.net.request(url).build(), 6 * 1024 * 1024)
+            withContext(Dispatchers.Default) { BitmapFactory.decodeByteArray(bytes, 0, bytes.size) }
+        } catch (_: CancellationException) {
+            throw CancellationException()
+        } catch (_: Exception) {
+            null
+        }
+    }
+    private fun releaseMedia() {
+        playerMedia?.runCatching { if (isPlaying) stop() }
+        playerMedia?.release()
+        playerMedia = null
+    }
+    private fun startProgress(token: String) {
+        progressJob?.cancel()
+        progressJob = viewModelScope.launch {
+            while (playerToken == token) {
+                val media = playerMedia
+                if (media != null) try {
+                    val position = media.currentPosition.coerceAtLeast(0)
+                    val duration = media.duration.coerceAtLeast(0)
+                    player.update { it.copy(positionMs = position, durationMs = duration) }
+                } catch (_: IllegalStateException) { }
+                delay(250)
+            }
+        }
+    }
+    fun togglePlayback() {
+        val media = playerMedia
+        if (media == null) {
+            player.value.song?.let(::openPlayer)
+            return
+        }
+        try {
+            if (media.isPlaying) {
+                media.pause()
+                player.update { it.copy(playing = false) }
+            } else {
+                media.start()
+                player.update { it.copy(playing = true, error = "") }
+            }
+        } catch (_: IllegalStateException) {
+            player.update { it.copy(playing = false, error = "播放器状态不可用，请重新播放") }
+        }
+    }
+    fun seekTo(positionMs: Int) {
+        val media = playerMedia ?: return
+        val target = positionMs.coerceIn(0, player.value.durationMs.coerceAtLeast(0))
+        try {
+            media.seekTo(target)
+            player.update { it.copy(positionMs = target) }
+        } catch (_: IllegalStateException) { }
+    }
+    fun stopPlayback() {
+        playerToken = null
+        playerJob?.cancel()
+        playerJob = null
+        progressJob?.cancel()
+        progressJob = null
+        releaseMedia()
+        player.update { it.copy(loading = false, playing = false, positionMs = 0) }
+    }
+    fun closePlayer() {
+        playerToken = null
+        playerJob?.cancel()
+        playerJob = null
+        progressJob?.cancel()
+        progressJob = null
+        releaseMedia()
+        if (player.value.song != null) player.value = PlayerUi()
     }
     fun retry(task: DownloadTask) { try { downloads.retry(task.id) } catch (e: Exception) { dialog.value = e.message.orEmpty() } }
     fun setTree(uri: Uri?, name: String = "下载/MusicDL") {
@@ -185,7 +304,7 @@ class MusicViewModel(app: Application) : AndroidViewModel(app) {
         prefs.edit().putString("tree", tree.value).putString("treeName", name).apply()
     }
     override fun onCleared() {
-        stopPreview()
+        closePlayer()
         super.onCleared()
     }
 }
@@ -204,8 +323,7 @@ class MainActivity : ComponentActivity() {
     val tasks by model.downloads.tasks.collectAsStateWithLifecycle()
     val treeName by model.treeName.collectAsStateWithLifecycle()
     val dialog by model.dialog.collectAsStateWithLifecycle()
-    val previewKey by model.previewKey.collectAsStateWithLifecycle()
-    val previewLoading by model.previewLoading.collectAsStateWithLifecycle()
+    val player by model.player.collectAsStateWithLifecycle()
     val active = tasks.count { it.state.active }
     var tab by rememberSaveable { mutableIntStateOf(0) }
     val context = LocalContext.current
@@ -221,7 +339,9 @@ class MainActivity : ComponentActivity() {
             permission.launch(Manifest.permission.POST_NOTIFICATIONS)
         model.download()
     }
-    Scaffold(containerColor = MaterialTheme.colorScheme.background,
+    BackHandler(enabled = player.song != null) { model.closePlayer() }
+    if (player.song != null) PlayerScreen(player, model)
+    else Scaffold(containerColor = MaterialTheme.colorScheme.background,
         topBar = {
             Row(Modifier.fillMaxWidth().statusBarsPadding().padding(horizontal = 20.dp, vertical = 16.dp), verticalAlignment = Alignment.CenterVertically) {
                 Icon(painterResource(R.drawable.ic_musicdl), null, Modifier.size(36.dp), tint = Color.Unspecified)
@@ -245,7 +365,7 @@ class MainActivity : ComponentActivity() {
         }) { insets ->
         Box(Modifier.padding(insets).imePadding().fillMaxSize()) {
             when (tab) {
-                0 -> SearchScreen(ui, model, download, previewKey, previewLoading)
+                0 -> SearchScreen(ui, model, download)
                 1 -> TaskScreen(tasks, model)
                 else -> SettingsScreen(treeName, { picker.launch(null) }, { model.setTree(null) })
             }
@@ -277,7 +397,7 @@ class MainActivity : ComponentActivity() {
     }
 }
 
-@Composable private fun SearchScreen(ui: SearchUi, model: MusicViewModel, download: () -> Unit, previewKey: String?, previewLoading: String?) {
+@Composable private fun SearchScreen(ui: SearchUi, model: MusicViewModel, download: () -> Unit) {
     val keyboard = LocalSoftwareKeyboardController.current
     Column(Modifier.fillMaxSize()) {
         Column(Modifier.padding(horizontal = 16.dp).padding(bottom = 16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
@@ -323,14 +443,8 @@ class MainActivity : ComponentActivity() {
                             Text(song.title, style = MaterialTheme.typography.bodyLarge, fontWeight = FontWeight.Medium, maxLines = 2, overflow = TextOverflow.Ellipsis)
                             Text(listOf(song.artist, song.album).filter { it.isNotBlank() }.joinToString(" · "), style = MaterialTheme.typography.bodySmall, color = Muted, maxLines = 2, overflow = TextOverflow.Ellipsis)
                         }
-                        if (previewLoading == song.key) {
-                            CircularProgressIndicator(Modifier.size(22.dp), strokeWidth = 2.dp)
-                        } else {
-                            IconButton(onClick = { model.togglePreview(song) }) {
-                                Icon(if (previewKey == song.key) Icons.Default.Close else Icons.Default.PlayArrow,
-                                    if (previewKey == song.key) "停止播放" else "播放歌曲",
-                                    tint = MaterialTheme.colorScheme.primary)
-                            }
+                        IconButton(onClick = { model.openPlayer(song) }) {
+                            Icon(Icons.Default.PlayArrow, "播放歌曲", tint = MaterialTheme.colorScheme.primary)
                         }
                     }
                     HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(.6f), modifier = Modifier.padding(start = 48.dp, end = 14.dp))
@@ -345,6 +459,75 @@ class MainActivity : ComponentActivity() {
         }
         Button(onClick = download, enabled = ui.selected.isNotEmpty(), shape = RoundedCornerShape(8.dp), modifier = Modifier.fillMaxWidth().padding(start = 16.dp, end = 16.dp, bottom = 12.dp).heightIn(min = 48.dp)) {
             Icon(Icons.Default.Add, null); Spacer(Modifier.width(8.dp)); Text(if (ui.selected.isEmpty()) "下载选中歌曲" else "下载选中歌曲 (${ui.selected.size})")
+        }
+    }
+}
+
+@Composable private fun PlayerScreen(state: PlayerUi, model: MusicViewModel) {
+    val song = state.song ?: return
+    val duration = state.durationMs.coerceAtLeast(1)
+    var sliderPosition by remember(song.key) { mutableFloatStateOf(0f) }
+    var dragging by remember(song.key) { mutableStateOf(false) }
+    LaunchedEffect(state.positionMs, dragging) {
+        if (!dragging) sliderPosition = state.positionMs.toFloat()
+    }
+    Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal = 20.dp)) {
+        Row(Modifier.fillMaxWidth().statusBarsPadding().padding(vertical = 10.dp), verticalAlignment = Alignment.CenterVertically) {
+            IconButton(onClick = model::closePlayer) { Icon(Icons.Default.ArrowBack, "返回歌曲列表") }
+            Text("正在播放", style = MaterialTheme.typography.titleLarge, modifier = Modifier.weight(1f))
+            IconButton(onClick = model::stopPlayback) { Icon(Icons.Default.Close, "停止播放") }
+        }
+        Spacer(Modifier.height(18.dp))
+        Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
+            if (state.cover != null) Image(state.cover.asImageBitmap(), "${song.title}封面", Modifier.size(280.dp).clip(RoundedCornerShape(18.dp)))
+            else Surface(Modifier.size(280.dp), shape = RoundedCornerShape(18.dp), color = MaterialTheme.colorScheme.surfaceVariant) {
+                Box(contentAlignment = Alignment.Center) { Icon(Icons.Default.PlayArrow, null, Modifier.size(84.dp), tint = Muted) }
+            }
+        }
+        Spacer(Modifier.height(20.dp))
+        Text(song.title, style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold, maxLines = 2, overflow = TextOverflow.Ellipsis)
+        Text(listOf(song.artist, song.album).filter { it.isNotBlank() }.joinToString(" · "), color = Muted, maxLines = 2, overflow = TextOverflow.Ellipsis)
+        Spacer(Modifier.height(14.dp))
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.Center, verticalAlignment = Alignment.CenterVertically) {
+            FilledIconButton(onClick = model::togglePlayback, modifier = Modifier.size(64.dp)) {
+                Icon(if (state.playing) Icons.Default.Pause else Icons.Default.PlayArrow, if (state.playing) "暂停播放" else "继续播放", Modifier.size(32.dp))
+            }
+        }
+        Spacer(Modifier.height(10.dp))
+        Slider(value = sliderPosition.coerceIn(0f, duration.toFloat()), onValueChange = {
+            dragging = true
+            sliderPosition = it
+        }, onValueChangeFinished = {
+            dragging = false
+            model.seekTo(sliderPosition.toInt())
+        }, enabled = state.durationMs > 0, modifier = Modifier.fillMaxWidth())
+        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+            Text(formatTime(if (dragging) sliderPosition.toInt() else state.positionMs), style = MaterialTheme.typography.labelSmall, color = Muted)
+            Spacer(Modifier.weight(1f))
+            Text(formatTime(state.durationMs), style = MaterialTheme.typography.labelSmall, color = Muted)
+        }
+        if (state.loading) {
+            Spacer(Modifier.height(12.dp))
+            LinearProgressIndicator(Modifier.fillMaxWidth())
+            Text("正在准备播放…", color = Muted, style = MaterialTheme.typography.bodySmall, modifier = Modifier.padding(top = 6.dp))
+        }
+        if (state.error.isNotBlank()) Text(state.error, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall, modifier = Modifier.padding(top = 10.dp))
+        Spacer(Modifier.height(22.dp))
+        HorizontalDivider()
+        Text("歌词", style = MaterialTheme.typography.titleMedium, modifier = Modifier.padding(top = 18.dp, bottom = 8.dp))
+        if (state.lyrics.isEmpty()) {
+            Text("暂无歌词", style = MaterialTheme.typography.bodyLarge, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(bottom = 28.dp))
+        } else {
+            val current = state.lyrics.indexOfLast { it.timeMs <= state.positionMs }.coerceAtLeast(0)
+            val first = (current - 1).coerceAtLeast(0)
+            val last = (current + 2).coerceAtMost(state.lyrics.lastIndex)
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.padding(bottom = 28.dp)) {
+                (first..last).forEach { index ->
+                    Text(state.lyrics[index].text, style = MaterialTheme.typography.bodyLarge, lineHeight = 28.sp,
+                        fontWeight = if (index == current) FontWeight.Bold else FontWeight.Normal,
+                        color = if (index == current) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant)
+                }
+            }
         }
     }
 }
