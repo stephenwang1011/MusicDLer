@@ -479,7 +479,7 @@ class MainActivity : ComponentActivity() {
     LaunchedEffect(state.positionMs, dragging) {
         if (!dragging) sliderPosition = state.positionMs.toFloat()
     }
-    Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal = 20.dp)) {
+    Column(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background).verticalScroll(rememberScrollState()).padding(horizontal = 20.dp)) {
         Row(Modifier.fillMaxWidth().statusBarsPadding().padding(vertical = 10.dp), verticalAlignment = Alignment.CenterVertically) {
             IconButton(onClick = model::closePlayer) { Icon(Icons.Default.ArrowBack, "返回歌曲列表") }
             Text("正在播放", style = MaterialTheme.typography.titleLarge, modifier = Modifier.weight(1f))
