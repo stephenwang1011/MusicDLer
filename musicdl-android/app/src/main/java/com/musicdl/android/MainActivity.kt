@@ -163,6 +163,13 @@ class MusicViewModel(app: Application) : AndroidViewModel(app) {
             ui.update { it.copy(selected = emptySet()) }
         } catch (e: Exception) { dialog.value = e.message.orEmpty() }
     }
+    fun downloadCurrent() {
+        val song = player.value.song ?: return
+        try {
+            val count = downloads.enqueue(listOf(song), ui.value.quality, tree.value)
+            dialog.value = if (count == 0) "所选歌曲已在下载中" else "已添加 $count 首到下载任务"
+        } catch (e: Exception) { dialog.value = e.message.orEmpty() }
+    }
     fun openPlayer(song: Song) {
         closePlayer()
         val token = song.key
@@ -375,7 +382,7 @@ class MainActivity : ComponentActivity() {
         modifier = Modifier.solidDialogModifier(), containerColor = MaterialTheme.colorScheme.surface, tonalElevation = 0.dp, shape = RoundedCornerShape(24.dp),
         title = { Text(if (dialog.startsWith("已添加")) "已加入下载" else "提示") }, text = { Text(dialog) },
         confirmButton = { TextButton(onClick = { model.dialog.value = "" }) { Text("确定") } },
-        dismissButton = { if (dialog.startsWith("已添加")) TextButton(onClick = { model.dialog.value = ""; tab = 1 }) { Text("查看任务") } })
+        dismissButton = { if (dialog.startsWith("已添加")) TextButton(onClick = { model.dialog.value = ""; model.closePlayer(); tab = 1 }) { Text("查看任务") } })
 }
 
 @Composable private fun <T> Choice(label: String, current: T, options: List<T>, name: (T) -> String, modifier: Modifier = Modifier, choose: (T) -> Unit) {
@@ -476,6 +483,7 @@ class MainActivity : ComponentActivity() {
         Row(Modifier.fillMaxWidth().statusBarsPadding().padding(vertical = 10.dp), verticalAlignment = Alignment.CenterVertically) {
             IconButton(onClick = model::closePlayer) { Icon(Icons.Default.ArrowBack, "返回歌曲列表") }
             Text("正在播放", style = MaterialTheme.typography.titleLarge, modifier = Modifier.weight(1f))
+            IconButton(onClick = model::downloadCurrent) { Icon(Icons.Default.Download, "按当前音质下载") }
         }
         Spacer(Modifier.height(18.dp))
         Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
@@ -494,7 +502,7 @@ class MainActivity : ComponentActivity() {
             }
         }
         Spacer(Modifier.height(10.dp))
-        Slider(value = sliderPosition.coerceIn(0f, duration.toFloat()), onValueChange = {
+        Slider(value = sliderPosition.coerceIn(0f, duration.toFloat()), valueRange = 0f..duration.toFloat(), onValueChange = {
             dragging = true
             sliderPosition = it
         }, onValueChangeFinished = {
@@ -516,7 +524,6 @@ class MainActivity : ComponentActivity() {
         }
         if (state.error.isNotBlank()) Text(state.error, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall, modifier = Modifier.padding(top = 10.dp))
         Spacer(Modifier.height(22.dp))
-        HorizontalDivider()
         Text("歌词", style = MaterialTheme.typography.titleMedium, modifier = Modifier.padding(top = 18.dp, bottom = 8.dp))
         if (state.lyrics.isEmpty()) {
             Text("暂无歌词", style = MaterialTheme.typography.bodyLarge, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(bottom = 28.dp))
