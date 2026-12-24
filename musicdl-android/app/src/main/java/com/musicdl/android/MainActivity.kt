@@ -19,6 +19,12 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.core.LinearEasing
+import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.clickable
@@ -27,6 +33,7 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
@@ -44,6 +51,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.platform.SoftwareKeyboardController
 import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextOverflow
@@ -74,6 +82,7 @@ data class SearchUi(
 
 data class PlayerUi(
     val song: Song? = null,
+    val visible: Boolean = false,
     val loading: Boolean = false,
     val playing: Boolean = false,
     val lyrics: List<LyricLine> = emptyList(),
@@ -171,7 +180,6 @@ class MusicViewModel(app: Application) : AndroidViewModel(app) {
         val snapshot = ui.value
         val text = if (page == 1) snapshot.keyword.trim() else query
         if (text.isEmpty() || page !in 1..5) return
-        closePlayer()
         search?.cancel()
         val ticket = ++revision
         if (page == 1) {
@@ -214,7 +222,7 @@ class MusicViewModel(app: Application) : AndroidViewModel(app) {
         val token = song.key
         val quality = ui.value.quality
         playerToken = token
-        player.value = PlayerUi(song = song, loading = true)
+        player.value = PlayerUi(song = song, visible = true, loading = true)
         playerJob = viewModelScope.launch {
             try {
                 val link = application.providers.resolve(song, quality)
@@ -333,7 +341,10 @@ class MusicViewModel(app: Application) : AndroidViewModel(app) {
         progressJob?.cancel()
         progressJob = null
         releaseMedia()
-        player.update { it.copy(loading = false, playing = false, positionMs = 0) }
+        player.value = PlayerUi()
+    }
+    fun hidePlayer() {
+        if (player.value.song != null) player.update { it.copy(visible = false) }
     }
     fun closePlayer() {
         playerToken = null
@@ -386,36 +397,42 @@ class MainActivity : ComponentActivity() {
             permission.launch(Manifest.permission.POST_NOTIFICATIONS)
         model.download()
     }
-    BackHandler(enabled = player.song != null) { model.closePlayer() }
-    if (player.song != null) PlayerScreen(player, model)
-    else Scaffold(containerColor = MaterialTheme.colorScheme.background,
-        topBar = {
-            Row(Modifier.fillMaxWidth().statusBarsPadding().padding(horizontal = 20.dp, vertical = 16.dp), verticalAlignment = Alignment.CenterVertically) {
-                Icon(painterResource(R.drawable.ic_musicdl), null, Modifier.size(36.dp), tint = Color.Unspecified)
-                Spacer(Modifier.width(12.dp))
-                Column(Modifier.weight(1f)) {
-                    Text("MusicDLer", fontSize = 23.sp, fontWeight = FontWeight.Bold)
-                    Text(if (tab == 0) "音乐搜索" else if (tab == 1) "下载任务" else "偏好设置", fontSize = 12.sp, color = Muted)
+    val playerVisible = player.song != null && player.visible
+    BackHandler(enabled = playerVisible) { model.hidePlayer() }
+    if (playerVisible) PlayerScreen(player, model)
+    else Box(Modifier.fillMaxSize()) {
+        Scaffold(containerColor = MaterialTheme.colorScheme.background,
+            topBar = {
+                Row(Modifier.fillMaxWidth().statusBarsPadding().padding(horizontal = 20.dp, vertical = 16.dp), verticalAlignment = Alignment.CenterVertically) {
+                    Icon(painterResource(R.drawable.ic_musicdl), null, Modifier.size(36.dp), tint = Color.Unspecified)
+                    Spacer(Modifier.width(12.dp))
+                    Column(Modifier.weight(1f)) {
+                        Text("MusicDLer", fontSize = 23.sp, fontWeight = FontWeight.Bold)
+                        Text(if (tab == 0) "音乐搜索" else if (tab == 1) "下载任务" else "偏好设置", fontSize = 12.sp, color = Muted)
+                    }
+                    Text("v${BuildConfig.VERSION_NAME}", style = MaterialTheme.typography.labelSmall, color = Muted)
                 }
-                Text("v${BuildConfig.VERSION_NAME}", style = MaterialTheme.typography.labelSmall, color = Muted)
-            }
-        }, bottomBar = {
-            NavigationBar(containerColor = MaterialTheme.colorScheme.surface) {
-                listOf("搜索", "下载", "设置").forEachIndexed { index, label ->
-                    NavigationBarItem(selected = tab == index, onClick = { tab = index }, icon = {
-                        BadgedBox(badge = { if (index == 1 && active > 0) Badge { Text("$active") } }) {
-                            Icon(when (index) { 0 -> Icons.Default.Search; 1 -> Icons.Default.List; else -> Icons.Default.Settings }, label)
-                        }
-                    }, label = { Text(label) })
+            }, bottomBar = {
+                NavigationBar(containerColor = MaterialTheme.colorScheme.surface) {
+                    listOf("搜索", "下载", "设置").forEachIndexed { index, label ->
+                        NavigationBarItem(selected = tab == index, onClick = { tab = index }, icon = {
+                            BadgedBox(badge = { if (index == 1 && active > 0) Badge { Text("$active") } }) {
+                                Icon(when (index) { 0 -> Icons.Default.Search; 1 -> Icons.Default.List; else -> Icons.Default.Settings }, label)
+                            }
+                        }, label = { Text(label) })
+                    }
+                }
+            }) { insets ->
+            Box(Modifier.padding(insets).imePadding().fillMaxSize()) {
+                when (tab) {
+                    0 -> SearchScreen(ui, model, download, searchHistory)
+                    1 -> TaskScreen(tasks, model)
+                    else -> SettingsScreen(treeName, { picker.launch(null) }, { model.setTree(null) })
                 }
             }
-        }) { insets ->
-        Box(Modifier.padding(insets).imePadding().fillMaxSize()) {
-            when (tab) {
-                0 -> SearchScreen(ui, model, download, searchHistory)
-                1 -> TaskScreen(tasks, model)
-                else -> SettingsScreen(treeName, { picker.launch(null) }, { model.setTree(null) })
-            }
+        }
+        if (player.song != null) {
+            MiniPlayer(player, model, Modifier.align(Alignment.BottomStart).padding(start = 16.dp, bottom = 84.dp))
         }
     }
     if (dialog.isNotEmpty()) AlertDialog(onDismissRequest = { model.dialog.value = "" },
@@ -423,6 +440,29 @@ class MainActivity : ComponentActivity() {
         title = { Text(if (dialog.startsWith("已添加")) "已加入下载" else "提示") }, text = { Text(dialog) },
         confirmButton = { TextButton(onClick = { model.dialog.value = "" }) { Text("确定") } },
         dismissButton = { if (dialog.startsWith("已添加")) TextButton(onClick = { model.dialog.value = ""; model.closePlayer(); tab = 1 }) { Text("查看任务") } })
+}
+
+@Composable private fun MiniPlayer(state: PlayerUi, model: MusicViewModel, modifier: Modifier = Modifier) {
+    val transition = rememberInfiniteTransition(label = "mini-player-rotation")
+    val animatedAngle by transition.animateFloat(
+        initialValue = 0f,
+        targetValue = 360f,
+        animationSpec = infiniteRepeatable(animation = tween(8_000, easing = LinearEasing), repeatMode = RepeatMode.Restart),
+        label = "mini-player-angle"
+    )
+    val angle = if (state.playing) animatedAngle else 0f
+    Box(
+        modifier.size(60.dp).clip(CircleShape).background(MaterialTheme.colorScheme.surface)
+            .clickable { model.stopPlayback() },
+        contentAlignment = Alignment.Center
+    ) {
+        if (state.cover != null) {
+            Image(state.cover.asImageBitmap(), "停止播放 ${state.song?.title.orEmpty()}", Modifier.fillMaxSize().rotate(angle))
+        } else {
+            Icon(Icons.Default.PlayArrow, "停止播放 ${state.song?.title.orEmpty()}", Modifier.size(30.dp), tint = MaterialTheme.colorScheme.primary)
+        }
+        if (state.loading) CircularProgressIndicator(Modifier.size(24.dp), strokeWidth = 2.dp)
+    }
 }
 
 @Composable private fun <T> Choice(label: String, current: T, options: List<T>, name: (T) -> String, modifier: Modifier = Modifier, choose: (T) -> Unit) {
@@ -551,7 +591,7 @@ class MainActivity : ComponentActivity() {
     }
     Column(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background).verticalScroll(rememberScrollState()).padding(horizontal = 20.dp)) {
         Row(Modifier.fillMaxWidth().statusBarsPadding().padding(vertical = 10.dp), verticalAlignment = Alignment.CenterVertically) {
-            IconButton(onClick = model::closePlayer) { Icon(Icons.Default.ArrowBack, "返回歌曲列表") }
+            IconButton(onClick = model::hidePlayer) { Icon(Icons.Default.ArrowBack, "返回歌曲列表") }
             Text("正在播放", style = MaterialTheme.typography.titleLarge, modifier = Modifier.weight(1f))
             IconButton(onClick = model::downloadCurrent) { Icon(Icons.Default.Download, "按当前音质下载") }
         }
