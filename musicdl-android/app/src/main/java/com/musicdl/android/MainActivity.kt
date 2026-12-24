@@ -346,6 +346,9 @@ class MusicViewModel(app: Application) : AndroidViewModel(app) {
     fun hidePlayer() {
         if (player.value.song != null) player.update { it.copy(visible = false) }
     }
+    fun showPlayer() {
+        if (player.value.song != null) player.update { it.copy(visible = true) }
+    }
     fun closePlayer() {
         playerToken = null
         playerJob?.cancel()
@@ -410,7 +413,6 @@ class MainActivity : ComponentActivity() {
                         Text("MusicDLer", fontSize = 23.sp, fontWeight = FontWeight.Bold)
                         Text(if (tab == 0) "音乐搜索" else if (tab == 1) "下载任务" else "偏好设置", fontSize = 12.sp, color = Muted)
                     }
-                    Text("v${BuildConfig.VERSION_NAME}", style = MaterialTheme.typography.labelSmall, color = Muted)
                 }
             }, bottomBar = {
                 NavigationBar(containerColor = MaterialTheme.colorScheme.surface) {
@@ -432,7 +434,7 @@ class MainActivity : ComponentActivity() {
             }
         }
         if (player.song != null) {
-            MiniPlayer(player, model, Modifier.align(Alignment.BottomStart).padding(start = 16.dp, bottom = 84.dp))
+            MiniPlayer(player, model, Modifier.align(Alignment.TopEnd).statusBarsPadding().padding(end = 16.dp, top = 8.dp))
         }
     }
     if (dialog.isNotEmpty()) AlertDialog(onDismissRequest = { model.dialog.value = "" },
@@ -452,16 +454,16 @@ class MainActivity : ComponentActivity() {
     )
     val angle = if (state.playing) animatedAngle else 0f
     Box(
-        modifier.size(60.dp).clip(CircleShape).background(MaterialTheme.colorScheme.surface)
-            .clickable { model.stopPlayback() },
+        modifier.size(48.dp).clip(CircleShape).background(MaterialTheme.colorScheme.surface)
+            .clickable { model.showPlayer() },
         contentAlignment = Alignment.Center
     ) {
         if (state.cover != null) {
             Image(state.cover.asImageBitmap(), "停止播放 ${state.song?.title.orEmpty()}", Modifier.fillMaxSize().rotate(angle))
         } else {
-            Icon(Icons.Default.PlayArrow, "停止播放 ${state.song?.title.orEmpty()}", Modifier.size(30.dp), tint = MaterialTheme.colorScheme.primary)
+            Icon(Icons.Default.PlayArrow, "停止播放 ${state.song?.title.orEmpty()}", Modifier.size(24.dp), tint = MaterialTheme.colorScheme.primary)
         }
-        if (state.loading) CircularProgressIndicator(Modifier.size(24.dp), strokeWidth = 2.dp)
+        if (state.loading) CircularProgressIndicator(Modifier.size(20.dp), strokeWidth = 2.dp)
     }
 }
 
