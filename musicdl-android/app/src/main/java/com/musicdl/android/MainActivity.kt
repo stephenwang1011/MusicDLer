@@ -459,9 +459,9 @@ class MainActivity : ComponentActivity() {
         contentAlignment = Alignment.Center
     ) {
         if (state.cover != null) {
-            Image(state.cover.asImageBitmap(), "停止播放 ${state.song?.title.orEmpty()}", Modifier.fillMaxSize().rotate(angle))
+            Image(state.cover.asImageBitmap(), "打开播放器 ${state.song?.title.orEmpty()}", Modifier.fillMaxSize().rotate(angle))
         } else {
-            Icon(Icons.Default.PlayArrow, "停止播放 ${state.song?.title.orEmpty()}", Modifier.size(24.dp), tint = MaterialTheme.colorScheme.primary)
+            Icon(Icons.Default.PlayArrow, "打开播放器 ${state.song?.title.orEmpty()}", Modifier.size(24.dp), tint = MaterialTheme.colorScheme.primary)
         }
         if (state.loading) CircularProgressIndicator(Modifier.size(20.dp), strokeWidth = 2.dp)
     }
