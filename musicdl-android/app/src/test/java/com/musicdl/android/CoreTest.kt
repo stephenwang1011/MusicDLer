@@ -8,6 +8,22 @@ import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicInteger
 
 class CoreTest {
+    @Test fun searchHistoryKeepsNewestTenAndDeduplicatesIgnoringCase() {
+        val history = (1..10).map { "歌曲$it" }
+        assertEquals(listOf("歌曲1") + history.drop(1), addSearchHistory(history, "歌曲1"))
+        val updated = addSearchHistory(history, "新歌曲")
+        assertEquals(10, updated.size)
+        assertEquals("新歌曲", updated.first())
+        assertEquals(history.dropLast(1), updated.drop(1))
+        assertEquals(updated, addSearchHistory(updated, " 新歌曲 "))
+    }
+
+    @Test fun searchHistoryCanRemoveOneOrClearAll() {
+        val history = listOf("第一首", "第二首", "第三首")
+        assertEquals(listOf("第一首", "第三首"), removeSearchHistory(history, "第二首"))
+        assertEquals(emptyList<String>(), removeSearchHistory(emptyList(), "不存在"))
+    }
+
     @Test fun qualityOnlyFallsDownFromLossless() {
         Source.entries.forEach { source ->
             val lower = Quality.fallback(source, Quality.LOSSLESS)

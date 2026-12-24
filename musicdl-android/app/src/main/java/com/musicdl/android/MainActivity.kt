@@ -4,6 +4,7 @@ import android.Manifest
 import android.app.Application
 import android.content.ClipData
 import android.content.Intent
+import android.content.SharedPreferences
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.media.AudioManager
@@ -41,6 +42,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
+import androidx.compose.ui.platform.SoftwareKeyboardController
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
@@ -61,6 +63,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import org.json.JSONArray
 
 data class SearchUi(
     val keyword: String = "", val source: Source = Source.NETEASE, val quality: Quality = Quality.LOSSLESS,
@@ -106,6 +109,24 @@ private fun formatTime(milliseconds: Int): String {
     return "%d:%02d".format(seconds / 60, seconds % 60)
 }
 
+internal const val SEARCH_HISTORY_LIMIT = 10
+
+internal fun addSearchHistory(history: List<String>, query: String): List<String> {
+    val text = query.trim()
+    if (text.isBlank()) return history.take(SEARCH_HISTORY_LIMIT)
+    return listOf(text) + history.filterNot { it.equals(text, ignoreCase = true) }.take(SEARCH_HISTORY_LIMIT - 1)
+}
+
+internal fun removeSearchHistory(history: List<String>, query: String): List<String> =
+    history.filterNot { it == query }.take(SEARCH_HISTORY_LIMIT)
+
+private fun readSearchHistory(prefs: SharedPreferences): List<String> = runCatching {
+    val array = JSONArray(prefs.getString("searchHistory", "[]"))
+    (0 until array.length()).mapNotNull { index -> array.optString(index).trim().takeIf(String::isNotBlank) }
+        .distinctBy { it.lowercase() }
+        .take(SEARCH_HISTORY_LIMIT)
+}.getOrDefault(emptyList())
+
 class MusicViewModel(app: Application) : AndroidViewModel(app) {
     private val application = app as MusicApp
     val downloads = application.downloads
@@ -113,6 +134,7 @@ class MusicViewModel(app: Application) : AndroidViewModel(app) {
     val ui = MutableStateFlow(SearchUi())
     val tree = MutableStateFlow(prefs.getString("tree", "").orEmpty())
     val treeName = MutableStateFlow(prefs.getString("treeName", "下载/MusicDL").orEmpty())
+    val searchHistory = MutableStateFlow(readSearchHistory(prefs))
     val dialog = MutableStateFlow("")
     val player = MutableStateFlow(PlayerUi())
     private var search: Job? = null
@@ -133,6 +155,18 @@ class MusicViewModel(app: Application) : AndroidViewModel(app) {
     fun select(key: String) { ui.update { it.copy(selected = if (key in it.selected) it.selected - key else it.selected + key) } }
     fun all() { ui.update { it.copy(selected = if (it.selected.size == it.result.songs.size) emptySet() else it.result.songs.map { s -> s.key }.toSet()) } }
     fun cancelSearch() { revision++; search?.cancel(); ui.update { it.copy(busy = false, error = "搜索已停止") } }
+    private fun saveSearchHistory(items: List<String>) {
+        prefs.edit().putString("searchHistory", JSONArray(items).toString()).apply()
+    }
+    fun removeSearchHistory(query: String) {
+        val updated = removeSearchHistory(searchHistory.value, query)
+        searchHistory.value = updated
+        saveSearchHistory(updated)
+    }
+    fun clearSearchHistory() {
+        searchHistory.value = emptyList()
+        prefs.edit().remove("searchHistory").apply()
+    }
     fun search(page: Int = 1) {
         val snapshot = ui.value
         val text = if (page == 1) snapshot.keyword.trim() else query
@@ -140,7 +174,12 @@ class MusicViewModel(app: Application) : AndroidViewModel(app) {
         closePlayer()
         search?.cancel()
         val ticket = ++revision
-        if (page == 1) { query = text; pages.clear() }
+        if (page == 1) {
+            query = text
+            pages.clear()
+            searchHistory.value = addSearchHistory(searchHistory.value, text)
+            saveSearchHistory(searchHistory.value)
+        }
         pages[page]?.let { cached -> ui.update { it.copy(page = page, result = cached, selected = emptySet(), busy = false, error = "", searched = true) }; return }
         ui.update { it.copy(busy = true, error = "", selected = emptySet()) }
         search = viewModelScope.launch {
@@ -329,6 +368,7 @@ class MainActivity : ComponentActivity() {
     val ui by model.ui.collectAsStateWithLifecycle()
     val tasks by model.downloads.tasks.collectAsStateWithLifecycle()
     val treeName by model.treeName.collectAsStateWithLifecycle()
+    val searchHistory by model.searchHistory.collectAsStateWithLifecycle()
     val dialog by model.dialog.collectAsStateWithLifecycle()
     val player by model.player.collectAsStateWithLifecycle()
     val active = tasks.count { it.state.active }
@@ -372,7 +412,7 @@ class MainActivity : ComponentActivity() {
         }) { insets ->
         Box(Modifier.padding(insets).imePadding().fillMaxSize()) {
             when (tab) {
-                0 -> SearchScreen(ui, model, download)
+                0 -> SearchScreen(ui, model, download, searchHistory)
                 1 -> TaskScreen(tasks, model)
                 else -> SettingsScreen(treeName, { picker.launch(null) }, { model.setTree(null) })
             }
@@ -404,8 +444,9 @@ class MainActivity : ComponentActivity() {
     }
 }
 
-@Composable private fun SearchScreen(ui: SearchUi, model: MusicViewModel, download: () -> Unit) {
+@Composable private fun SearchScreen(ui: SearchUi, model: MusicViewModel, download: () -> Unit, history: List<String>) {
     val keyboard = LocalSoftwareKeyboardController.current
+    val showHistory = history.isNotEmpty() && ui.result.songs.isEmpty() && ui.keyword.isBlank() && !ui.busy
     Column(Modifier.fillMaxSize()) {
         Column(Modifier.padding(horizontal = 16.dp).padding(bottom = 16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -420,11 +461,13 @@ class MainActivity : ComponentActivity() {
                 Choice("下载音质", ui.quality, Quality.options(ui.source), { it.label }, Modifier.weight(1f), model::quality)
             }
         }
-        Row(Modifier.fillMaxWidth().padding(start = 16.dp, end = 8.dp, top = 8.dp, bottom = 4.dp), verticalAlignment = Alignment.CenterVertically) {
-            Text("歌曲列表", style = MaterialTheme.typography.titleSmall, modifier = Modifier.weight(1f))
-            if (ui.result.songs.isNotEmpty()) {
-                Text("已选 ${ui.selected.size}", style = MaterialTheme.typography.labelMedium, color = Muted)
-                TextButton(onClick = model::all) { Text(if (ui.selected.size == ui.result.songs.size) "取消选择" else "全选本页") }
+        if (!showHistory) {
+            Row(Modifier.fillMaxWidth().padding(start = 16.dp, end = 8.dp, top = 8.dp, bottom = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+                Text("歌曲列表", style = MaterialTheme.typography.titleSmall, modifier = Modifier.weight(1f))
+                if (ui.result.songs.isNotEmpty()) {
+                    Text("已选 ${ui.selected.size}", style = MaterialTheme.typography.labelMedium, color = Muted)
+                    TextButton(onClick = model::all) { Text(if (ui.selected.size == ui.result.songs.size) "取消选择" else "全选本页") }
+                }
             }
         }
         if (ui.busy) {
@@ -437,9 +480,13 @@ class MainActivity : ComponentActivity() {
         if (ui.error.isNotEmpty()) Text(ui.error, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall, modifier = Modifier.padding(16.dp))
         Box(Modifier.weight(1f).fillMaxWidth().padding(horizontal = 12.dp)) {
             if (ui.result.songs.isEmpty()) {
-                Column(Modifier.align(Alignment.Center).padding(24.dp), horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                    Icon(Icons.Default.Search, null, Modifier.size(40.dp), tint = Muted)
-                    Text(if (ui.busy) "正在搜索…" else if (ui.searched) "暂无歌曲" else "搜索歌曲", color = Muted)
+                if (showHistory) {
+                    SearchHistory(history, model, keyboard)
+                } else {
+                    Column(Modifier.align(Alignment.Center).padding(24.dp), horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                        Icon(Icons.Default.Search, null, Modifier.size(40.dp), tint = Muted)
+                        Text(if (ui.busy) "正在搜索…" else if (ui.searched) "暂无歌曲" else "搜索歌曲", color = Muted)
+                    }
                 }
             } else LazyColumn(Modifier.fillMaxSize()) {
                 items(ui.result.songs, key = { it.key }) { song ->
@@ -466,6 +513,29 @@ class MainActivity : ComponentActivity() {
         }
         Button(onClick = download, enabled = ui.selected.isNotEmpty(), shape = RoundedCornerShape(8.dp), modifier = Modifier.fillMaxWidth().padding(start = 16.dp, end = 16.dp, bottom = 12.dp).heightIn(min = 48.dp)) {
             Icon(Icons.Default.Add, null); Spacer(Modifier.width(8.dp)); Text(if (ui.selected.isEmpty()) "下载选中歌曲" else "下载选中歌曲 (${ui.selected.size})")
+        }
+    }
+}
+
+@Composable private fun SearchHistory(history: List<String>, model: MusicViewModel, keyboard: SoftwareKeyboardController?) {
+    Column(Modifier.fillMaxWidth().padding(horizontal = 4.dp, vertical = 12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+            Text("搜索历史", style = MaterialTheme.typography.titleSmall, modifier = Modifier.weight(1f))
+            TextButton(onClick = model::clearSearchHistory) { Text("全部清空") }
+        }
+        history.forEach { query ->
+            Row(
+                Modifier.fillMaxWidth().clip(RoundedCornerShape(8.dp)).background(MaterialTheme.colorScheme.surfaceVariant)
+                    .clickable { keyboard?.hide(); model.keyword(query); model.search() }
+                    .padding(start = 12.dp, end = 4.dp, top = 2.dp, bottom = 2.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Icon(Icons.Default.History, null, Modifier.size(20.dp), tint = Muted)
+                Text(query, Modifier.weight(1f).padding(horizontal = 10.dp), maxLines = 1, overflow = TextOverflow.Ellipsis)
+                IconButton(onClick = { model.removeSearchHistory(query) }) {
+                    Icon(Icons.Default.Close, "删除历史记录 $query", tint = Muted)
+                }
+            }
         }
     }
 }
